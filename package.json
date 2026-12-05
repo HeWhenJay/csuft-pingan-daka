@@ -1,6 +1,17 @@
 {
+  "name": "csuft-pingan-daka",
+  "version": "2.0.0",
+  "description": "中南林业科技大学平安打卡（平安签到、晚打卡）本地工具与 Web 控制台，支持零依赖跨平台 OpenID 捕获、系统级定时任务与多账号管理。",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HeWhenJay/csuft-pingan-daka.git"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "dependencies": {
     "axios": "^1.13.6",
+    "dotenv": "^17.3.1",
     "node-cron": "^4.2.1",
     "typescript": "^5.9.3",
     "ws": "^8.18.3"
@@ -9,17 +20,26 @@
     "@types/node": "^25.4.0",
     "@types/ws": "^8.18.1",
     "concurrently": "^9.2.1",
-    "dotenv": "^17.3.1",
     "tsx": "^4.21.0"
   },
   "type": "module",
   "scripts": {
+    "start": "node scripts/run-with-project-runtime.mjs start:inner",
+    "start:inner": "node out/server.js",
     "setup": "node scripts/ensure-deps.mjs",
+    "package:release": "node scripts/package-release.mjs",
     "postinstall": "npm --prefix web install",
-    "build": "tsc",
-    "build:web": "npm --prefix web run build",
+    "build": "node scripts/run-with-project-runtime.mjs build:inner",
+    "build:inner": "tsc",
+    "build:web": "node scripts/run-with-project-runtime.mjs build:web:inner",
+    "build:web:inner": "npm --prefix web run build",
+    "test": "node scripts/run-with-project-runtime.mjs test:inner",
+    "test:inner": "npm run build && node scripts/run-tests.mjs",
+    "launchd:check": "node scripts/check-launchd-layout.mjs",
+    "service:install-web": "node scripts/install-web-service.mjs",
     "prebuild:web": "node scripts/ensure-deps.mjs",
-    "dev": "concurrently -k \"npm:dev:api\" \"npm:dev:web\"",
+    "dev": "node scripts/run-with-project-runtime.mjs dev:inner",
+    "dev:inner": "concurrently -k \"npm:dev:api\" \"npm:dev:web\"",
     "predev": "node scripts/ensure-deps.mjs",
     "dev:api": "tsx src/server.ts",
     "predev:api": "node scripts/ensure-deps.mjs",
@@ -27,13 +47,17 @@
     "predev:web": "node scripts/ensure-deps.mjs",
     "preview:web": "npm --prefix web run preview",
     "prepreview:web": "node scripts/ensure-deps.mjs",
-    "script": "npm run build && node out/scripts/index.js",
+    "script": "node scripts/run-with-project-runtime.mjs script:inner",
+    "script:inner": "npm run build && node out/scripts/index.js",
     "prescript": "node scripts/ensure-deps.mjs",
-    "script:schedule-runner": "npm run build && node out/scripts/schedule-runner.js",
+    "script:schedule-runner": "node scripts/run-with-project-runtime.mjs script:schedule-runner:inner",
+    "script:schedule-runner:inner": "npm run build && node out/scripts/schedule-runner.js",
     "prescript:schedule-runner": "node scripts/ensure-deps.mjs",
-    "script:ui": "tsx src/scripts/ui-trigger.ts",
+    "script:ui": "node scripts/run-with-project-runtime.mjs script:ui:inner",
+    "script:ui:inner": "tsx src/scripts/ui-trigger.ts",
     "prescript:ui": "node scripts/ensure-deps.mjs",
-    "script:bark": "npm run build && node out/scripts/bark-bot.js",
+    "script:bark": "node scripts/run-with-project-runtime.mjs script:bark:inner",
+    "script:bark:inner": "npm run build && node out/scripts/bark-bot.js",
     "prescript:bark": "node scripts/ensure-deps.mjs"
   },
   "license": "MIT"

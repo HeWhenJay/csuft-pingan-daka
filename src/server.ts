@@ -1,34 +1,64 @@
 import 'dotenv/config';
 import EventEmitter from 'node:events';
-import { createReadStream, existsSync, mkdirSync, openSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from 'node:http';
-import { Socket } from 'node:net';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { URL } from 'node:url';
-import WebSocket, { type RawData } from 'ws';
+import unsafeDorm from './index.js';
 import main, { type MainEvents } from './scripts/main.js';
 import {
     type ScheduleConfig,
+    ScheduleConfigError,
     computeNextRunAt,
     defaultScheduleConfig,
     loadScheduleConfig,
     saveScheduleConfig,
 } from './scheduler.js';
-import { applyRuntimeSchedule, getRuntimeScheduleStatus } from './runtime-scheduler.js';
+import { applyRuntimeSchedule, getRuntimeScheduleStatus, type RuntimeScheduleDriver } from './runtime-scheduler.js';
 import type { AuthTokenResponse, RecordStatus, TaskDetails } from './types.js';
+import {
+    loadAccountMeta,
+    hashOpenId,
+    recordAccountVerify,
+    setAccountLabels,
+    type AccountVerifySnapshot,
+} from './account-meta.js';
+import { ensureLocalCerts, buildIosMobileConfig } from './capture/cert-asn1.js';
+import { installRootCa, isRootCaTrusted, uninstallRootCa } from './capture/cert-trust.js';
+import {
+    buildMobileSetupHtml,
+    runSingleDomainMitmCapture,
+    TARGET_SIGN_HOST,
+} from './capture/mitm-proxy.js';
+import { generateQrSvg } from './capture/qr-svg.js';
+import {
+    enableLocalSystemProxy,
+    getLanIpv4Addresses,
+    hasPendingProxyBackup,
+    installProcessExitProxyGuard,
+    restoreSystemProxy,
+} from './capture/sys-proxy.js';
+import { extractOpenIdsFromText } from './capture/text-extractor.js';
+import {
+    captureOpenIdViaLegacyMitmproxy,
+    captureOpenIdViaWmpfDebugger,
+    getDebuggerStatus,
+    isPortOpen,
+} from './capture/legacy-capture.js';
+import { loadLogHistory, maskOpenId, readScheduleLogFile } from './logs-history.js';
 
-// 本地 Web 服务入口：
-// - 提供前端静态页面
-// - 提供 OpenID / 定时任务 / 调试器状态接口
-// - 通过 SSE 把签到过程实时推送给前端
+// 本地 Web 服务入口（v2.0.0）：
+// - 提供前端静态页面与开发代理
+// - 内置零依赖纯 Node.js 单域名精准 OpenID 捕获代理（本机模式 + iPhone 局域网扫码 + 智能粘贴解析）
+// - 系统级定时任务管理、账号连通性只读校验与 90 天打卡历史热力图
 const PORT = Number(process.env.PORT ?? '3001');
 const ROOT = process.cwd();
 const DIST_DIR = path.join(ROOT, 'web', 'dist');
 const WEB_DEV_SERVER_URL = process.env.WEB_DEV_SERVER_URL ?? 'http://127.0.0.1:4173';
 const ENV_PATH = path.join(ROOT, '.env');
 const TOOL_HOME = path.join(ROOT, '.codex-tools');
+const CERTS_DIR = path.join(ROOT, '.runtime', 'certs');
 const DEBUGGER_DIR = path.join(TOOL_HOME, 'WMPFDebugger');
 const DEBUGGER_LOG_PATH = path.join(DEBUGGER_DIR, 'codex-debugger.log');
 const DEBUGGER_PID_PATH = path.join(DEBUGGER_DIR, 'codex-debugger.pid');
@@ -42,16 +72,20 @@ const MITM_VENV_DIR = path.join(MITM_HOME, 'venv');
 const MITM_CAPTURE_FILE = path.join(MITM_HOME, 'openid-capture.jsonl');
 const MITM_LOG_PATH = path.join(MITM_HOME, 'mitmdump.log');
 const MITM_ADDON_PATH = path.join(ROOT, 'src', 'mitm_openid_addon.py');
-const MITM_CERT_PATH = path.join(process.env.USERPROFILE ?? ROOT, '.mitmproxy', 'mitmproxy-ca-cert.cer');
-const WMPF_DEBUGGER_PATCH_MARKER = 'codex-wmpf-process-compat';
 const ENABLE_WMPF_DEBUGGER_FALLBACK = /^(1|true|yes)$/i.test(process.env.ENABLE_WMPF_DEBUGGER_FALLBACK ?? '');
 
-type WechatRuntimeProcess = {
-    name: string;
-    pid: number;
-    parentPid: number;
-    path: string;
-};
+function readAppVersion(): string {
+    try {
+        const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as { version?: string };
+        return pkg.version ?? '2.0.0';
+    }
+    catch {
+        return '2.0.0';
+    }
+}
+
+const APP_VERSION = readAppVersion();
+
 type Summary = {
     startedAt: string;
     completedAt?: string;
@@ -76,55 +110,33 @@ type Summary = {
 type CaptureSummary = {
     startedAt: string;
     completedAt?: string;
+    mode: 'pc' | 'lan';
+    engine: 'builtin' | 'mitmproxy' | 'wmpf';
     openid: string | null;
     saved: boolean;
+    cancelled?: boolean;
     matchedUrl: string | null;
+    bypassedConnections?: number;
     error: string | null;
-};
-
-type CaptureResult = {
-    openid: string;
-    matchedUrl: string;
-};
-
-type DebuggerStatus = {
-    installed: boolean;
-    dependenciesInstalled: boolean;
-    running: boolean;
-    wsUrl: string;
-    repoDir: string;
-    logPath: string;
-};
-
-type ProxySettings = {
-    ProxyEnable: number;
-    ProxyServer: string;
-    ProxyOverride: string;
-    AutoConfigURL: string;
-};
-
-type PythonRuntime = {
-    command: string;
-    args: string[];
-};
-
-type PipMirror = {
-    label: string;
-    indexUrl: string;
-    trustedHost: string;
 };
 
 type ScheduleApiResponse = {
     config: ScheduleConfig;
     runtimeActive: boolean;
-    driver: 'node-cron';
+    durable: boolean;
+    driver: RuntimeScheduleDriver;
     cronPattern: string | null;
     timezone: string;
     lastTriggeredAt: string | null;
+    taskName: string | null;
+    location: string | null;
+    runtimeError: string | null;
 };
 
 let runInProgress = false;
 let captureInProgress = false;
+let activeCaptureAbort: AbortController | null = null;
+let startupProxyHealedNotice: string | null = null;
 
 function parseOpenIds(value: string | undefined): string[] {
     return (value ?? '')
@@ -133,29 +145,54 @@ function parseOpenIds(value: string | undefined): string[] {
         .filter((item) => item.length > 0);
 }
 
-// 统一把 OpenID 输入整理成去重后的数组，便于前后端都支持“多账号签到”。
 function normalizeOpenIds(input: string | string[] | undefined): string[] {
     if (Array.isArray(input)) {
         return Array.from(new Set(input.map((item) => item.trim()).filter((item) => item.length > 0)));
     }
-
     return Array.from(new Set(parseOpenIds(input)));
 }
 
-function readConfig() {
+async function readConfig() {
     const openids = normalizeOpenIds(process.env.openid);
     const openid = openids.join(',');
+    const metaStore = await loadAccountMeta(ROOT);
+    const caPemPath = path.join(CERTS_DIR, 'root-ca.pem');
+    const caCerPath = path.join(CERTS_DIR, 'root-ca.cer');
+    const certTrusted = existsSync(caPemPath)
+        ? await isRootCaTrusted(caPemPath, caCerPath, 'CSUFT Pingan Daka Local CA').catch(() => false)
+        : false;
+
+    const accounts = openids.map((id) => {
+        const record = metaStore.byHash[hashOpenId(id)];
+        return {
+            openid: id,
+            masked: maskOpenId(id),
+            label: record?.label ?? '',
+            lastVerify: record?.lastVerify ?? null,
+        };
+    });
+
     return {
         openid,
         openids,
+        accounts,
         hasOpenid: openid.length > 0,
         openidCount: openids.length,
         debuggerWsUrl: DEBUGGER_WS_URL,
+        version: APP_VERSION,
+        platform: process.platform,
+        proxyPort: MITM_PROXY_PORT,
+        targetHost: TARGET_SIGN_HOST,
+        lanIps: getLanIpv4Addresses(),
+        certTrusted,
+        certExists: existsSync(caPemPath),
+        proxyBackupPending: hasPendingProxyBackup(ROOT),
+        startupProxyHealedNotice,
+        captureActive: captureInProgress,
     };
 }
 
-// .env 中依然使用一行 `openid=a,b,c` 保存，兼容旧脚本，同时支持前端多账号配置。
-async function saveOpenId(openid: string | string[]) {
+async function saveOpenId(openid: string | string[], labels?: Record<string, string>) {
     const normalized = normalizeOpenIds(openid).join(',');
     let current = '';
     try {
@@ -173,6 +210,90 @@ async function saveOpenId(openid: string | string[]) {
 
     await writeFile(ENV_PATH, `${nextLines.join('\n')}\n`, 'utf8');
     process.env.openid = normalized;
+
+    if (labels && Object.keys(labels).length > 0) {
+        await setAccountLabels(ROOT, labels);
+    }
+}
+
+/**
+ * 只读探活单个 OpenID：登录、读取最近任务和今日打卡状态（绝不触发实际提交签到）。
+ */
+async function verifySingleOpenId(openid: string): Promise<AccountVerifySnapshot> {
+    const trimmed = openid.trim();
+    const startedAt = Date.now();
+    if (!trimmed) {
+        return {
+            valid: false,
+            checkedAt: new Date().toISOString(),
+            latencyMs: 0,
+            error: 'OpenID 不能为空。',
+        };
+    }
+
+    try {
+        const client = new unsafeDorm({ openId: trimmed });
+        const auth = await client.signInWithOpenId();
+        if (!auth?.access_token) {
+            throw new Error('服务端未返回有效访问令牌，请检查 OpenID 是否过期或填写错误。');
+        }
+
+        let taskName: string | undefined;
+        let signStatusName: string | undefined;
+        let alreadySigned: boolean | undefined;
+        let signStartTime: string | undefined;
+        let signEndTime: string | undefined;
+
+        try {
+            const tasks = await client.listTask(1, 5);
+            if (tasks.length > 0) {
+                taskName = tasks[0].taskName;
+                const [detail, status] = await Promise.all([
+                    client.getTask(tasks[0].taskId).catch(() => null),
+                    client.getRecordStatus(tasks[0].taskId).catch(() => null),
+                ]);
+                if (detail) {
+                    taskName = detail.taskName || taskName;
+                    signStartTime = detail.signStartTime;
+                    signEndTime = detail.signEndTime;
+                }
+                if (status) {
+                    signStatusName = status.signStatusName;
+                    alreadySigned = status.signStatus === 0;
+                }
+            }
+        }
+        catch {
+            // 登录已确认有效，任务查询失败不覆盖账号有效结论
+        }
+
+        const snapshot: AccountVerifySnapshot = {
+            valid: true,
+            checkedAt: new Date().toISOString(),
+            latencyMs: Date.now() - startedAt,
+            userName: auth.userName || undefined,
+            schoolName: auth.schoolName || undefined,
+            accountNo: auth.accountNo || undefined,
+            taskName,
+            signStatusName,
+            alreadySigned,
+            signStartTime,
+            signEndTime,
+            error: null,
+        };
+        await recordAccountVerify(ROOT, trimmed, snapshot).catch(() => undefined);
+        return snapshot;
+    }
+    catch (error) {
+        const snapshot: AccountVerifySnapshot = {
+            valid: false,
+            checkedAt: new Date().toISOString(),
+            latencyMs: Date.now() - startedAt,
+            error: serializeError(error),
+        };
+        await recordAccountVerify(ROOT, trimmed, snapshot).catch(() => undefined);
+        return snapshot;
+    }
 }
 
 function sendJson(res: ServerResponse, statusCode: number, payload: unknown) {
@@ -181,37 +302,41 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown) {
     res.end(JSON.stringify(payload));
 }
 
-async function readJson<T>(req: IncomingMessage): Promise<T> {
+async function readJson<T>(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<T> {
     const chunks: Buffer[] = [];
+    let total = 0;
 
     for await (const chunk of req) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += buf.length;
+        if (total > maxBytes) {
+            throw new Error('请求体过大（上限 2MB）。');
+        }
+        chunks.push(buf);
     }
 
-    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
+    const raw = Buffer.concat(chunks).toString('utf8').trim();
+    if (!raw) {
+        return {} as T;
+    }
+    return JSON.parse(raw) as T;
 }
 
 function serializeError(error: unknown) {
     if (error instanceof Error) {
         return error.message;
     }
-
     return String(error);
 }
 
 function formatLogPart(value: unknown): string {
-    if (value instanceof Error) {
-        return value.message;
-    }
-
-    if (typeof value === 'string') {
-        return value;
-    }
-
+    if (value instanceof Error) return value.message;
+    if (typeof value === 'string') return value;
     return JSON.stringify(value);
 }
 
 function sendEvent(res: ServerResponse, event: string, payload: unknown) {
+    if (res.writableEnded) return;
     res.write(`event: ${event}\n`);
     res.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
@@ -229,9 +354,7 @@ async function maybeServeStatic(res: ServerResponse, pathname: string) {
 
     try {
         const fileStats = await stat(resolvedPath);
-        if (!fileStats.isFile()) {
-            return false;
-        }
+        if (!fileStats.isFile()) return false;
 
         const ext = path.extname(resolvedPath);
         const contentType = ext === '.js'
@@ -240,7 +363,11 @@ async function maybeServeStatic(res: ServerResponse, pathname: string) {
                 ? 'text/css; charset=utf-8'
                 : ext === '.html'
                     ? 'text/html; charset=utf-8'
-                    : 'application/octet-stream';
+                    : ext === '.svg'
+                        ? 'image/svg+xml'
+                        : ext === '.png'
+                            ? 'image/png'
+                            : 'application/octet-stream';
 
         res.statusCode = 200;
         res.setHeader('Content-Type', contentType);
@@ -251,7 +378,6 @@ async function maybeServeStatic(res: ServerResponse, pathname: string) {
         if (pathname !== '/' && !path.extname(pathname)) {
             return maybeServeStatic(res, '/');
         }
-
         return false;
     }
 }
@@ -285,818 +411,18 @@ async function maybeProxyWebDevServer(req: IncomingMessage, res: ServerResponse,
             new URL(`${pathname}${search}`, WEB_DEV_SERVER_URL),
             (proxyResponse) => {
                 res.statusCode = proxyResponse.statusCode ?? 502;
-
                 for (const [headerName, headerValue] of Object.entries(proxyResponse.headers)) {
                     if (headerValue !== undefined) {
                         res.setHeader(headerName, headerValue);
                     }
                 }
-
                 proxyResponse.pipe(res);
                 proxyResponse.once('end', () => resolve(true));
                 proxyResponse.once('error', () => resolve(false));
             },
         );
-
         proxyRequest.once('error', () => resolve(false));
     });
-}
-
-function createCaptureError(message: string) {
-    return new Error(message);
-}
-
-function isPortOpen(port: number, host = '127.0.0.1') {
-    return new Promise<boolean>((resolve) => {
-        const socket = new Socket();
-
-        socket.setTimeout(1200);
-        socket.once('connect', () => {
-            socket.destroy();
-            resolve(true);
-        });
-        socket.once('timeout', () => {
-            socket.destroy();
-            resolve(false);
-        });
-        socket.once('error', () => {
-            socket.destroy();
-            resolve(false);
-        });
-        socket.connect(port, host);
-    });
-}
-
-function getDebuggerPort() {
-    return Number(new URL(DEBUGGER_WS_URL).port || '80');
-}
-
-async function getDebuggerStatus(): Promise<DebuggerStatus> {
-    return {
-        installed: existsSync(path.join(DEBUGGER_DIR, '.git')),
-        dependenciesInstalled: existsSync(path.join(DEBUGGER_DIR, 'node_modules')),
-        running: await isPortOpen(getDebuggerPort()),
-        wsUrl: DEBUGGER_WS_URL,
-        repoDir: DEBUGGER_DIR,
-        logPath: DEBUGGER_LOG_PATH,
-    };
-}
-
-function normalizeJsonArray<T>(value: unknown): T[] {
-    if (Array.isArray(value)) {
-        return value as T[];
-    }
-
-    if (value == null) {
-        return [];
-    }
-
-    return [value as T];
-}
-
-async function listWechatRuntimeProcesses(): Promise<WechatRuntimeProcess[]> {
-    if (process.platform !== 'win32') {
-        try {
-            const output = await runCommandCaptureOutput('ps', ['-axo', 'pid=,ppid=,comm=,args='], ROOT);
-            return output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).flatMap((line) => {
-                const match = line.match(/^(\d+)\s+(\d+)\s+([^\s]+)\s*(.*)$/);
-                if (!match || !/wechat|weixin|wmpf/i.test(line)) return [];
-                return [{ name: path.basename(match[3]), pid: Number(match[1]), parentPid: Number(match[2]), path: match[4] || match[3] }];
-            });
-        }
-        catch {
-            return [];
-        }
-    }
-
-    const output = await runPowerShell(`
-        $items = @(
-            Get-CimInstance Win32_Process | Where-Object {
-                $_.Name -match '^(WeChatAppEx|WeChatAppHost|WeChat|Weixin)\\.exe$' -or
-                ($_.ExecutablePath -and $_.ExecutablePath -match 'WMPF')
-            } | Select-Object @{
-                Name = 'name'; Expression = { $_.Name }
-            }, @{
-                Name = 'pid'; Expression = { [int]$_.ProcessId }
-            }, @{
-                Name = 'parentPid'; Expression = { [int]$_.ParentProcessId }
-            }, @{
-                Name = 'path'; Expression = { [string]$_.ExecutablePath }
-            }
-        )
-        $items | ConvertTo-Json -Compress
-    `);
-
-    if (!output) {
-        return [];
-    }
-
-    return normalizeJsonArray<WechatRuntimeProcess>(JSON.parse(output)).map((process) => ({
-        name: String(process.name ?? ''),
-        pid: Number(process.pid ?? 0),
-        parentPid: Number(process.parentPid ?? 0),
-        path: String(process.path ?? ''),
-    }));
-}
-
-function selectWechatMiniProgramRuntime(processes: WechatRuntimeProcess[]): WechatRuntimeProcess | null {
-    const runtimeProcesses = processes.filter((process) =>
-        process.name === 'WeChatAppEx.exe'
-        || process.name === 'WeChatAppHost.exe'
-        || /(?:^|\\)(?:WeChatAppEx|WeChatAppHost)\.exe$/i.test(process.path)
-        || /(?:^|\\)(?:Radium)?WMPF/i.test(process.path),
-    );
-
-    if (runtimeProcesses.length === 0) {
-        return null;
-    }
-
-    const parentPidCounts = new Map<number, number>();
-    for (const process of runtimeProcesses) {
-        if (process.parentPid > 0) {
-            parentPidCounts.set(process.parentPid, (parentPidCounts.get(process.parentPid) ?? 0) + 1);
-        }
-    }
-
-    const parentPid = Array.from(parentPidCounts.entries())
-        .sort((left, right) => right[1] - left[1])
-        .at(0)?.[0];
-
-    if (parentPid != null) {
-        return processes.find((process) => process.pid === parentPid) ?? runtimeProcesses[0];
-    }
-
-    return runtimeProcesses[0];
-}
-
-function extractWmpfVersion(processPath: string): number | null {
-    const matches = processPath.match(/\d+/g);
-    if (!matches || matches.length === 0) {
-        return null;
-    }
-
-    const version = Number(matches[matches.length - 1]);
-    if (!Number.isFinite(version) || version <= 0) {
-        return null;
-    }
-
-    return version;
-}
-
-async function waitForWechatMiniProgramRuntime(onStatus: (message: string, stage: string) => void) {
-    onStatus(
-        'WMPFDebugger needs the target WeChat mini program process. Open WeChat PC, enter the target mini program, and keep that page open.',
-        'prepare',
-    );
-
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < DEBUGGER_PREPARE_TIMEOUT_MS) {
-        const processes = await listWechatRuntimeProcesses();
-        const runtimeProcess = selectWechatMiniProgramRuntime(processes);
-        if (runtimeProcess) {
-            onStatus(
-                `Detected mini program runtime process ${runtimeProcess.name} (pid ${runtimeProcess.pid}).`,
-                'prepare',
-            );
-            return runtimeProcess;
-        }
-
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-
-    throw new Error(
-        'No WeChat mini program runtime process was found. Open WeChat PC, enter the target mini program, keep it open, and then start capture again.',
-    );
-}
-
-async function ensureWmpfVersionSupported(processPath: string, onStatus: (message: string, stage: string) => void) {
-    const version = extractWmpfVersion(processPath);
-    if (version == null) {
-        onStatus('Could not infer the current WMPF version from the process path. Continuing anyway.', 'version');
-        return;
-    }
-
-    const addressesPath = path.join(DEBUGGER_DIR, 'frida', 'config', `addresses.${version}.json`);
-    if (!existsSync(addressesPath)) {
-        throw new Error(
-            `Detected WMPF version ${version}, but the bundled WMPFDebugger has no addresses.${version}.json. Install mitmproxy or update WMPFDebugger before using debugger fallback.`,
-        );
-    }
-
-    onStatus(`Detected WMPF version ${version}.`, 'version');
-}
-
-async function patchBundledWmpfDebugger(onStatus: (message: string, stage: string) => void) {
-    const debuggerEntryPath = path.join(DEBUGGER_DIR, 'src', 'index.ts');
-    if (!existsSync(debuggerEntryPath)) {
-        return;
-    }
-
-    const source = await readFile(debuggerEntryPath, 'utf8');
-    if (source.includes(WMPF_DEBUGGER_PATCH_MARKER)) {
-        return;
-    }
-
-    const processDetectionPattern =
-        /const wmpfProcesses = processes\.filter\([\s\S]*?if \(wmpfPid === undefined\) \{\s*throw new Error\("\[frida\] WeChatAppEx\.exe process not found"\);\s*return;\s*}/;
-
-    const patchedSource = source.replace(
-        processDetectionPattern,
-        `// ${WMPF_DEBUGGER_PATCH_MARKER}
-    const targetProcessNames = ["WeChatAppEx.exe", "WeChatAppHost.exe"];
-    const wmpfProcesses = processes.filter(process => {
-        const processPath = String(process.parameters.path ?? "");
-        return targetProcessNames.includes(process.name)
-            || /(?:^|\\\\)(?:WeChatAppEx|WeChatAppHost)\\.exe$/i.test(processPath)
-            || /(?:^|\\\\)(?:Radium)?WMPF/i.test(processPath);
-    });
-    const wmpfPids = wmpfProcesses
-        .map(process => process.parameters.ppid ? Number(process.parameters.ppid) : 0)
-        .filter(pid => pid > 0);
-
-    // find the parent process
-    const fallbackPid = wmpfProcesses.find(process => process.pid > 0)?.pid;
-    const wmpfPid = wmpfPids
-        .sort((a, b) => wmpfPids.filter(v => v === a).length - wmpfPids.filter(v => v === b).length)
-        .pop() ?? fallbackPid;
-    if (wmpfPid === undefined) {
-        const relatedProcesses = processes
-            .filter(process => {
-                const processPath = String(process.parameters.path ?? "");
-                return /wechat|weixin/i.test(process.name) || /wmpf/i.test(processPath);
-            })
-            .map(process => \`\${process.name}#\${process.pid}\`)
-            .join(", ");
-        throw new Error(\`[frida] WMPF runtime process not found. Open the WeChat mini program before starting the debugger. Related processes: \${relatedProcesses || "none"}\`);
-    }`,
-    );
-
-    if (patchedSource === source) {
-        onStatus('WMPFDebugger source layout changed, skipping the local process-name compatibility patch.', 'patch');
-        return;
-    }
-
-    await writeFile(debuggerEntryPath, patchedSource, 'utf8');
-    onStatus('Applied the local WMPFDebugger process-name compatibility patch.', 'patch');
-}
-
-function getCommandName(base: 'npm' | 'git') {
-    return process.platform === 'win32' ? `${base}.cmd` : base;
-}
-
-async function runCommand(
-    command: string,
-    args: string[],
-    cwd: string,
-    onStatus?: (message: string, stage: string) => void,
-) {
-    return await new Promise<void>((resolve, reject) => {
-        const child = spawn(command, args, {
-            cwd,
-            windowsHide: true,
-            stdio: ['ignore', 'pipe', 'pipe'],
-        });
-
-        let stderr = '';
-
-        child.stdout.on('data', (chunk: Buffer) => {
-            const text = chunk.toString().trim();
-            if (text && onStatus) {
-                onStatus(text, 'detail');
-            }
-        });
-
-        child.stderr.on('data', (chunk: Buffer) => {
-            const text = chunk.toString().trim();
-            if (text) {
-                stderr += `${text}\n`;
-            }
-        });
-
-        child.on('error', (error) => {
-            reject(error);
-        });
-
-        child.on('close', (code) => {
-            if (code === 0) {
-                resolve();
-                return;
-            }
-
-            reject(new Error(stderr.trim() || `${command} exited with code ${code ?? -1}`));
-        });
-    });
-}
-
-async function runCommandCaptureOutput(
-    command: string,
-    args: string[],
-    cwd: string,
-) {
-    return await new Promise<string>((resolve, reject) => {
-        const child = spawn(command, args, {
-            cwd,
-            windowsHide: true,
-            stdio: ['ignore', 'pipe', 'pipe'],
-        });
-
-        let stdout = '';
-        let stderr = '';
-
-        child.stdout.on('data', (chunk: Buffer) => {
-            stdout += chunk.toString();
-        });
-
-        child.stderr.on('data', (chunk: Buffer) => {
-            stderr += chunk.toString();
-        });
-
-        child.on('error', (error) => {
-            reject(error);
-        });
-
-        child.on('close', (code) => {
-            if (code === 0) {
-                resolve(stdout.trim());
-                return;
-            }
-
-            reject(new Error(stderr.trim() || `${command} exited with code ${code ?? -1}`));
-        });
-    });
-}
-
-async function waitForPort(port: number, timeoutMs: number) {
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < timeoutMs) {
-        if (await isPortOpen(port)) {
-            return;
-        }
-
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-
-    throw new Error(`Timed out waiting for local debugger port ${port}.`);
-}
-
-async function waitForFile(filePath: string, timeoutMs: number) {
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < timeoutMs) {
-        if (existsSync(filePath)) {
-            return;
-        }
-
-        await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-
-    throw new Error(`Timed out waiting for file ${filePath}.`);
-}
-
-async function readRecentLogLines(filePath: string, maxLines = 20) {
-    try {
-        const content = await readFile(filePath, 'utf8');
-        return content
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .filter((line) => line.length > 0)
-            .slice(-maxLines)
-            .join(' | ');
-    }
-    catch {
-        return '';
-    }
-}
-
-function runPowerShell(script: string) {
-    return new Promise<string>((resolve, reject) => {
-        const child = spawn('powershell.exe', ['-NoProfile', '-Command', script], {
-            windowsHide: true,
-            stdio: ['ignore', 'pipe', 'pipe'],
-        });
-
-        let stdout = '';
-        let stderr = '';
-
-        child.stdout.on('data', (chunk: Buffer) => {
-            stdout += chunk.toString();
-        });
-
-        child.stderr.on('data', (chunk: Buffer) => {
-            stderr += chunk.toString();
-        });
-
-        child.on('error', reject);
-        child.on('close', (code) => {
-            if (code === 0) {
-                resolve(stdout.trim());
-                return;
-            }
-
-            reject(new Error(stderr.trim() || `PowerShell exited with code ${code ?? -1}`));
-        });
-    });
-}
-
-async function commandExists(command: string) {
-    try {
-        await runCommand(process.platform === 'win32' ? 'where.exe' : 'which', [command], ROOT);
-        return true;
-    }
-    catch {
-        return false;
-    }
-}
-
-function getMitmExecutableName(base: 'python' | 'mitmdump') {
-    if (process.platform !== 'win32') {
-        return base;
-    }
-
-    return base === 'python' ? 'python.exe' : 'mitmdump.exe';
-}
-
-function getMitmVenvBinDir() {
-    if (process.platform === 'win32') {
-        const scriptsDir = path.join(MITM_VENV_DIR, 'Scripts');
-        if (existsSync(scriptsDir)) {
-            return scriptsDir;
-        }
-
-        const binDir = path.join(MITM_VENV_DIR, 'bin');
-        if (existsSync(binDir)) {
-            return binDir;
-        }
-
-        return scriptsDir;
-    }
-
-    return path.join(MITM_VENV_DIR, 'bin');
-}
-
-function getMitmVenvPythonPath() {
-    return path.join(getMitmVenvBinDir(), getMitmExecutableName('python'));
-}
-
-function getMitmVenvMitmdumpPath() {
-    return path.join(getMitmVenvBinDir(), getMitmExecutableName('mitmdump'));
-}
-
-async function canUsePythonRuntime(runtime: PythonRuntime) {
-    try {
-        const output = await runCommandCaptureOutput(
-            runtime.command,
-            [
-                ...runtime.args,
-                '-c',
-                'import os, sys; print(sys.executable); print(sys.version)',
-            ],
-            ROOT,
-        );
-        const lines = output
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .filter((line) => line.length > 0);
-        const executable = lines[0]?.toLowerCase() ?? '';
-        const version = lines[1] ?? '';
-
-        if (process.platform === 'win32') {
-            if (executable.includes('\\windowsapps\\')) {
-                return false;
-            }
-
-            if (executable.includes('\\msys64\\') || /\[gcc\b/i.test(version)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-    catch {
-        return false;
-    }
-}
-
-async function getPythonRuntimeExecutable(runtime: PythonRuntime) {
-    const output = await runCommandCaptureOutput(
-        runtime.command,
-        [
-            ...runtime.args,
-            '-c',
-            'import sys; print(sys.executable)',
-        ],
-        ROOT,
-    );
-    return output
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .find((line) => line.length > 0) ?? '';
-}
-
-async function getPythonRuntime(): Promise<PythonRuntime | null> {
-    const candidates: PythonRuntime[] = [];
-
-    const configuredPython = process.env.MITM_PYTHON_PATH?.trim();
-    if (configuredPython) {
-        candidates.push({
-            command: configuredPython,
-            args: [],
-        });
-    }
-
-    const bundledPython = path.join(
-        process.env.USERPROFILE ?? '',
-        '.cache',
-        'codex-runtimes',
-        'codex-primary-runtime',
-        'dependencies',
-        'python',
-        'python.exe',
-    );
-    if (process.platform === 'win32' && bundledPython.length > 0 && existsSync(bundledPython)) {
-        candidates.push({
-            command: bundledPython,
-            args: [],
-        });
-    }
-
-    if (await commandExists('py')) {
-        candidates.push({
-            command: 'py',
-            args: ['-3'],
-        });
-    }
-
-    if (await commandExists('python')) {
-        candidates.push({
-            command: 'python',
-            args: [],
-        });
-    }
-
-    if (await commandExists('python3')) {
-        candidates.push({
-            command: 'python3',
-            args: [],
-        });
-    }
-
-    for (const candidate of candidates) {
-        if (await canUsePythonRuntime(candidate)) {
-            return candidate;
-        }
-    }
-
-    return null;
-}
-
-async function resolveMitmdumpExecutable(pythonRuntime?: PythonRuntime | null) {
-    const localMitmdump = getMitmVenvMitmdumpPath();
-    if (existsSync(localMitmdump)) {
-        return localMitmdump;
-    }
-
-    try {
-        const output = await runCommandCaptureOutput(
-            process.platform === 'win32' ? 'where.exe' : 'which',
-            ['mitmdump'],
-            ROOT,
-        );
-        const candidate = output
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .find((line) => line.length > 0);
-        if (candidate) {
-            return candidate;
-        }
-    }
-    catch {
-        // ignore where/which failure and continue probing
-    }
-
-    if (!pythonRuntime) {
-        return null;
-    }
-
-    const scriptName = process.platform === 'win32' ? 'mitmdump.exe' : 'mitmdump';
-    try {
-        const output = await runCommandCaptureOutput(
-            pythonRuntime.command,
-            [
-                ...pythonRuntime.args,
-                '-c',
-                `import os, sysconfig; print(os.path.join(sysconfig.get_path("scripts"), "${scriptName}"))`,
-            ],
-            ROOT,
-        );
-        const candidate = output.trim();
-        if (candidate.length > 0 && existsSync(candidate)) {
-            return candidate;
-        }
-    }
-    catch {
-        // ignore python path probing failure
-    }
-
-    return null;
-}
-
-async function ensureMitmVirtualEnv(pythonRuntime: PythonRuntime, onStatus: (message: string, stage: string) => void) {
-    mkdirSync(MITM_HOME, { recursive: true });
-
-    const venvPython = getMitmVenvPythonPath();
-    const venvConfigPath = path.join(MITM_VENV_DIR, 'pyvenv.cfg');
-    let shouldRecreateVenv = !existsSync(venvPython) || !existsSync(venvConfigPath);
-
-    if (!shouldRecreateVenv && existsSync(venvConfigPath)) {
-        try {
-            const [venvConfig, runtimeExecutable] = await Promise.all([
-                readFile(venvConfigPath, 'utf8'),
-                getPythonRuntimeExecutable(pythonRuntime),
-            ]);
-            const normalizedRuntimeExecutable = runtimeExecutable.trim().toLowerCase();
-            const configExecutableLine = venvConfig
-                .split(/\r?\n/)
-                .map((line) => line.trim())
-                .find((line) => line.toLowerCase().startsWith('executable = '));
-            const configExecutable = configExecutableLine
-                ? configExecutableLine.slice('executable = '.length).trim().toLowerCase()
-                : '';
-
-            if (
-                (configExecutable && normalizedRuntimeExecutable && configExecutable !== normalizedRuntimeExecutable) ||
-                configExecutable.includes('\\msys64\\')
-            ) {
-                shouldRecreateVenv = true;
-                onStatus('检测到已有 mitmproxy 虚拟环境来自其它 Python，正在重建。', 'install');
-            }
-        }
-        catch {
-            shouldRecreateVenv = true;
-        }
-    }
-
-    if (shouldRecreateVenv) {
-        onStatus('Creating a project-local Python virtual environment for mitmproxy.', 'install');
-        await runCommand(
-            pythonRuntime.command,
-            [
-                ...pythonRuntime.args,
-                '-m',
-                'venv',
-                ...(existsSync(MITM_VENV_DIR) ? ['--clear'] : []),
-                MITM_VENV_DIR,
-            ],
-            ROOT,
-            onStatus,
-        );
-    }
-
-    try {
-        await runCommand(
-            venvPython,
-            ['-m', 'pip', '--version'],
-            ROOT,
-        );
-    }
-    catch {
-        onStatus('pip is unavailable inside the project mitmproxy environment, bootstrapping it now.', 'install');
-        await runCommand(
-            venvPython,
-            ['-m', 'ensurepip', '--upgrade'],
-            ROOT,
-            onStatus,
-        );
-    }
-
-    return venvPython;
-}
-
-function getPipMirrorCandidates(): PipMirror[] {
-    const customIndexUrl = process.env.PIP_INDEX_URL?.trim();
-    const customTrustedHost = process.env.PIP_TRUSTED_HOST?.trim();
-    const mirrors: PipMirror[] = [];
-
-    if (customIndexUrl) {
-        let trustedHost = customTrustedHost ?? '';
-        if (!trustedHost) {
-            try {
-                trustedHost = new URL(customIndexUrl).host;
-            }
-            catch {
-                trustedHost = '';
-            }
-        }
-
-        mirrors.push({
-            label: 'custom pip mirror',
-            indexUrl: customIndexUrl,
-            trustedHost,
-        });
-    }
-
-    mirrors.push(
-        {
-            label: 'official PyPI',
-            indexUrl: 'https://pypi.org/simple',
-            trustedHost: 'pypi.org',
-        },
-        {
-            label: 'Tsinghua Tuna mirror',
-            indexUrl: 'https://pypi.tuna.tsinghua.edu.cn/simple',
-            trustedHost: 'pypi.tuna.tsinghua.edu.cn',
-        },
-        {
-            label: 'Aliyun mirror',
-            indexUrl: 'https://mirrors.aliyun.com/pypi/simple',
-            trustedHost: 'mirrors.aliyun.com',
-        },
-    );
-
-    return mirrors;
-}
-
-async function installMitmproxyPackage(venvPython: string, onStatus: (message: string, stage: string) => void) {
-    const baseArgs = [
-        '-m',
-        'pip',
-        'install',
-        '--disable-pip-version-check',
-        '--prefer-binary',
-        '--only-binary=:all:',
-        'mitmproxy',
-    ];
-
-    try {
-        await runCommand(venvPython, baseArgs, ROOT, onStatus);
-        return;
-    }
-    catch (error) {
-        const message = serializeError(error);
-        const looksLikeCertificateError =
-            /CERTIFICATE_VERIFY_FAILED|SSLCertVerificationError|unable to get local issuer certificate/i.test(message);
-
-        if (!looksLikeCertificateError) {
-            throw error;
-        }
-
-        onStatus('pip 访问默认源时遇到证书校验问题，正在尝试镜像源。', 'install');
-
-        const mirrors = getPipMirrorCandidates();
-        let lastError: unknown = error;
-
-        for (const mirror of mirrors) {
-            try {
-                onStatus(`尝试通过 ${mirror.label} 安装 mitmproxy。`, 'install');
-                const args = [...baseArgs, '-i', mirror.indexUrl];
-                if (mirror.trustedHost) {
-                    args.push('--trusted-host', mirror.trustedHost);
-                    if (mirror.trustedHost === 'pypi.org') {
-                        args.push('--trusted-host', 'files.pythonhosted.org');
-                    }
-                }
-
-                await runCommand(venvPython, args, ROOT, onStatus);
-                return;
-            }
-            catch (mirrorError) {
-                lastError = mirrorError;
-            }
-        }
-
-        throw new Error(
-            `pip 默认源证书校验失败，镜像源重试也没有成功：${serializeError(lastError)}`,
-        );
-    }
-}
-
-async function ensureMitmdumpReady(onStatus: (message: string, stage: string) => void) {
-    const pythonRuntime = await getPythonRuntime();
-    const existingExecutable = await resolveMitmdumpExecutable(pythonRuntime);
-    if (existingExecutable) {
-        return existingExecutable;
-    }
-
-    if (!pythonRuntime) {
-        throw new Error(
-            'mitmdump 缺失，而且当前没有找到适合安装 mitmproxy 的 Python。请安装标准 Windows CPython，或通过 MITM_PYTHON_PATH 指定一个可用的 python.exe。',
-        );
-    }
-
-    onStatus('mitmproxy is not installed. Creating a project-local environment and installing it now.', 'install');
-
-    const venvPython = await ensureMitmVirtualEnv(pythonRuntime, onStatus);
-
-    await installMitmproxyPackage(venvPython, onStatus);
-
-    const installedExecutable = await resolveMitmdumpExecutable();
-    if (!installedExecutable) {
-        throw new Error(
-            'mitmproxy installation finished, but the project-local mitmdump executable could not be located. Check the virtual environment under .codex-tools/mitmproxy/venv and try again.',
-        );
-    }
-
-    onStatus('mitmproxy is installed into the project-local environment and ready.', 'install');
-    return installedExecutable;
 }
 
 async function buildScheduleResponse(config: ScheduleConfig): Promise<ScheduleApiResponse> {
@@ -1108,468 +434,75 @@ async function buildScheduleResponse(config: ScheduleConfig): Promise<ScheduleAp
             nextRunAt: computeNextRunAt(config),
         },
         runtimeActive: runtime.active,
+        durable: runtime.durable,
         driver: runtime.driver,
         cronPattern: runtime.pattern,
         timezone: runtime.timezone,
         lastTriggeredAt: runtime.lastTriggeredAt,
+        taskName: runtime.taskName,
+        location: runtime.location,
+        runtimeError: runtime.error,
     };
 }
 
-async function readProxySettings(): Promise<ProxySettings> {
-    if (process.platform !== 'win32') {
-        return await readMacProxySettings();
-    }
+async function buildLanCaptureInfo() {
+    const certs = await ensureLocalCerts(CERTS_DIR, TARGET_SIGN_HOST);
+    const lanIps = getLanIpv4Addresses();
+    const primaryLanIp = lanIps[0] ?? '127.0.0.1';
+    const setupUrl = `http://${primaryLanIp}:${MITM_PROXY_PORT}/cert-setup`;
+    const mobileConfigUrl = `http://${primaryLanIp}:${MITM_PROXY_PORT}/ca.mobileconfig`;
+    const qrSvg = generateQrSvg(setupUrl, { size: 220, margin: 3 });
 
-    const output = await runPowerShell(`
-        $path = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
-        $item = Get-ItemProperty $path
-        [pscustomobject]@{
-            ProxyEnable = [int]($item.ProxyEnable)
-            ProxyServer = [string]($item.ProxyServer)
-            ProxyOverride = [string]($item.ProxyOverride)
-            AutoConfigURL = [string]($item.AutoConfigURL)
-        } | ConvertTo-Json -Compress
-    `);
-    return JSON.parse(output) as ProxySettings;
-}
-
-function escapePowerShell(value: string) {
-    return value.replace(/'/g, "''");
-}
-
-async function applyProxySettings(settings: ProxySettings) {
-    if (process.platform !== 'win32') {
-        await applyMacProxySettings(settings);
-        return;
-    }
-
-    const script = `
-        $path = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
-        Set-ItemProperty $path ProxyEnable ${settings.ProxyEnable}
-        Set-ItemProperty $path ProxyServer '${escapePowerShell(settings.ProxyServer ?? '')}'
-        Set-ItemProperty $path ProxyOverride '${escapePowerShell(settings.ProxyOverride ?? '')}'
-        if ('${escapePowerShell(settings.AutoConfigURL ?? '')}' -ne '') {
-            Set-ItemProperty $path AutoConfigURL '${escapePowerShell(settings.AutoConfigURL)}'
-        } elseif ((Get-ItemProperty $path).PSObject.Properties.Name -contains 'AutoConfigURL') {
-            Remove-ItemProperty $path AutoConfigURL -ErrorAction SilentlyContinue
-        }
-        Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public static class NativeWinInet {
-    [DllImport("wininet.dll", SetLastError=true)]
-    public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
-}
-
-"@
-        [NativeWinInet]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null
-        [NativeWinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
-    `;
-    await runPowerShell(script);
-}
-
-async function getMacNetworkService() {
-    const output = await runCommandCaptureOutput('networksetup', ['-listallnetworkservices'], ROOT);
-    return output.split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith('An asterisk')) ?? null;
-}
-
-async function readMacProxySettings(): Promise<ProxySettings> {
-    const service = await getMacNetworkService();
-    if (!service) return { ProxyEnable: 0, ProxyServer: '', ProxyOverride: '', AutoConfigURL: '' };
-    const output = await runCommandCaptureOutput('networksetup', ['-getwebproxy', service], ROOT);
-    const enabled = /^Enabled:\s*Yes$/im.test(output);
-    const server = output.match(/^Server:\s*(.*)$/im)?.[1]?.trim() ?? '';
-    const port = output.match(/^Port:\s*(.*)$/im)?.[1]?.trim() ?? '';
-    const proxyServer = server && port ? server + ':' + port : server;
-    return { ProxyEnable: enabled ? 1 : 0, ProxyServer: proxyServer, ProxyOverride: '', AutoConfigURL: '' };
-}
-
-async function applyMacProxySettings(settings: ProxySettings) {
-    const service = await getMacNetworkService();
-    if (!service) return;
-    const [host, port = '80'] = (settings.ProxyServer ?? '').split(':');
-    if (settings.ProxyEnable && host) {
-        await runCommand('networksetup', ['-setwebproxy', service, host, port], ROOT);
-        await runCommand('networksetup', ['-setwebproxystate', service, 'on'], ROOT);
-    }
-    else {
-        await runCommand('networksetup', ['-setwebproxystate', service, 'off'], ROOT);
-    }
-}
-
-function mergeProxyOverride(current: string, extra: string[]) {
-    const values = new Set(
-        current
-            .split(';')
-            .map((item) => item.trim())
-            .filter((item) => item.length > 0),
-    );
-
-    for (const item of extra) {
-        values.add(item);
-    }
-
-    return Array.from(values).join(';');
-}
-
-async function ensureMitmCertificate(onStatus: (message: string, stage: string) => void) {
-    if (!existsSync(MITM_CERT_PATH)) {
-        throw new Error(`mitmproxy certificate was not found at ${MITM_CERT_PATH}.`);
-    }
-
-    if (process.platform !== 'win32') {
-        try {
-            await runCommand('security', ['verify-cert', '-c', MITM_CERT_PATH], ROOT);
-            onStatus('mitmproxy root certificate is already trusted.', 'certificate');
-            return;
-        }
-        catch {
-            onStatus('Installing the mitmproxy root certificate into the current user trust store.', 'certificate');
-            await runCommand('security', ['add-trusted-cert', '-r', 'trustRoot', '-k', path.join(process.env.HOME ?? '', 'Library', 'Keychains', 'login.keychain-db'), MITM_CERT_PATH], ROOT);
-            return;
-        }
-    }
-
-    const exactCertificateTrusted = await runPowerShell(`
-        $certPath = '${escapePowerShell(MITM_CERT_PATH)}'
-        $thumbprint = (Get-PfxCertificate $certPath).Thumbprint
-        $existing = Get-ChildItem Cert:\\CurrentUser\\Root | Where-Object { $_.Thumbprint -eq $thumbprint } | Select-Object -First 1
-        if ($null -ne $existing) {
-            Write-Output 'trusted'
-        }
-    `);
-    if (exactCertificateTrusted.includes('trusted')) {
-        onStatus('mitmproxy root certificate is already trusted.', 'certificate');
-        return;
-    }
-
-    onStatus('Installing the mitmproxy root certificate into the current user trust store.', 'certificate');
-    await runCommand('certutil.exe', ['-user', '-addstore', 'Root', MITM_CERT_PATH], ROOT);
-}
-
-async function waitForOpenIdInCaptureFile(filePath: string, timeoutMs: number) {
-    const startedAt = Date.now();
-
-    while (Date.now() - startedAt < timeoutMs) {
-        if (existsSync(filePath)) {
-            const raw = await readFile(filePath, 'utf8');
-            const lines = raw
-                .split(/\r?\n/)
-                .map((line) => line.trim())
-                .filter((line) => line.length > 0);
-
-            for (const line of lines.reverse()) {
-                const record = JSON.parse(line) as { openid?: string; matched_url?: string };
-                if (record.openid) {
-                    return {
-                        openid: record.openid,
-                        matchedUrl: record.matched_url ?? '',
-                    };
-                }
-            }
-        }
-
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-
-    throw new Error('Timed out waiting for mitmproxy to capture the OpenID response.');
-}
-
-async function captureOpenIdViaMitmproxy(
-    onStatus: (message: string, stage: string) => void,
-    mitmdumpExecutable: string,
-): Promise<CaptureResult> {
-    mkdirSync(MITM_HOME, { recursive: true });
-    await writeFile(MITM_CAPTURE_FILE, '', 'utf8');
-
-    const stdoutFd = openSync(MITM_LOG_PATH, 'a');
-    const stderrFd = openSync(MITM_LOG_PATH, 'a');
-    const originalProxy = await readProxySettings();
-
-    const proxySettings: ProxySettings = {
-        ...originalProxy,
-        ProxyEnable: 1,
-        ProxyServer: `127.0.0.1:${MITM_PROXY_PORT}`,
-        ProxyOverride: mergeProxyOverride(originalProxy.ProxyOverride ?? '', ['localhost', '127.0.0.1', '<local>']),
+    return {
+        lanIps,
+        primaryLanIp,
+        proxyPort: MITM_PROXY_PORT,
+        targetHost: TARGET_SIGN_HOST,
+        setupUrl,
+        mobileConfigUrl,
+        qrSvg,
+        certCommonName: certs.ca.commonName,
+        certFingerprint: certs.ca.fingerprintSha256,
+        certNotAfter: certs.ca.notAfter,
     };
-
-    const child = spawn(mitmdumpExecutable, [
-        '-q',
-        '-s',
-        MITM_ADDON_PATH,
-        '--listen-host',
-        '127.0.0.1',
-        '--listen-port',
-        String(MITM_PROXY_PORT),
-    ], {
-        env: {
-            ...process.env,
-            MITM_OPENID_CAPTURE_FILE: MITM_CAPTURE_FILE,
-        },
-        windowsHide: true,
-        stdio: ['ignore', stdoutFd, stderrFd],
-    });
-
-    try {
-        onStatus('Starting local proxy capture with mitmproxy.', 'launch');
-        await waitForPort(MITM_PROXY_PORT, 10000);
-        await waitForFile(MITM_CERT_PATH, 10000);
-        await ensureMitmCertificate(onStatus);
-        await applyProxySettings(proxySettings);
-        onStatus('Proxy capture is ready. Open the WeChat mini program and tap login once.', 'ready');
-        return await waitForOpenIdInCaptureFile(MITM_CAPTURE_FILE, CAPTURE_TIMEOUT_MS);
-    }
-    finally {
-        try {
-            child.kill();
-        }
-        catch {
-            // ignore child shutdown errors
-        }
-
-        await applyProxySettings(originalProxy);
-    }
 }
 
-async function ensureDebuggerReady(onStatus: (message: string, stage: string) => void) {
-    const currentStatus = await getDebuggerStatus();
-    if (currentStatus.running) {
-        onStatus('WMPFDebugger is already running.', 'ready');
-        return currentStatus;
-    }
+async function handleCaptureStream(req: IncomingMessage, res: ServerResponse, url: URL) {
+    const rawMode = url.searchParams.get('mode') ?? 'pc';
+    const mode: 'pc' | 'lan' = rawMode === 'lan' ? 'lan' : 'pc';
+    const rawEngine = url.searchParams.get('engine') ?? 'builtin';
+    const requestedEngine: 'builtin' | 'mitmproxy' = rawEngine === 'mitmproxy' ? 'mitmproxy' : 'builtin';
 
-    mkdirSync(TOOL_HOME, { recursive: true });
-
-    if (!currentStatus.installed) {
-        onStatus('Downloading WMPFDebugger from GitHub. This only happens on first run.', 'clone');
-        await runCommand(
-            getCommandName('git'),
-            ['clone', '--depth', '1', DEBUGGER_REPO_URL, DEBUGGER_DIR],
-            TOOL_HOME,
-        );
-    }
-    else {
-        onStatus('WMPFDebugger repository already exists locally.', 'clone');
-    }
-
-    if (!existsSync(path.join(DEBUGGER_DIR, 'node_modules'))) {
-        onStatus('Installing WMPFDebugger dependencies. First run may take a while.', 'install');
-        await runCommand(getCommandName('npm'), ['install'], DEBUGGER_DIR);
-    }
-    else {
-        onStatus('WMPFDebugger dependencies are already installed.', 'install');
-    }
-
-    await patchBundledWmpfDebugger(onStatus);
-
-    if (await isPortOpen(getDebuggerPort())) {
-        onStatus('Debugger websocket is already listening.', 'ready');
-        return await getDebuggerStatus();
-    }
-
-    const runtimeProcess = await waitForWechatMiniProgramRuntime(onStatus);
-    await ensureWmpfVersionSupported(runtimeProcess.path, onStatus);
-
-    onStatus('Starting WMPFDebugger in the background.', 'launch');
-
-    const tsNodeBin = path.join(DEBUGGER_DIR, 'node_modules', 'ts-node', 'dist', 'bin.js');
-    if (!existsSync(tsNodeBin)) {
-        throw new Error('ts-node was not installed under WMPFDebugger. Try running the setup again.');
-    }
-
-    mkdirSync(DEBUGGER_DIR, { recursive: true });
-    const stdoutFd = openSync(DEBUGGER_LOG_PATH, 'a');
-    const stderrFd = openSync(DEBUGGER_LOG_PATH, 'a');
-    const child = spawn(process.execPath, [tsNodeBin, 'src/index.ts'], {
-        cwd: DEBUGGER_DIR,
-        detached: true,
-        windowsHide: true,
-        stdio: ['ignore', stdoutFd, stderrFd],
-    });
-    child.unref();
-    await writeFile(DEBUGGER_PID_PATH, String(child.pid), 'utf8');
-
-    try {
-        await waitForPort(getDebuggerPort(), 45000);
-    }
-    catch (error) {
-        const recentLog = await readRecentLogLines(DEBUGGER_LOG_PATH);
-        throw new Error(
-            recentLog.length > 0
-                ? `WMPFDebugger failed to start. Recent log: ${recentLog}`
-                : serializeError(error),
-        );
-    }
-    onStatus('WMPFDebugger is ready. Go to WeChat and tap login once.', 'ready');
-
-    return await getDebuggerStatus();
-}
-
-async function captureOpenIdFromDebugger(
-    onStatus: (message: string, stage: string) => void,
-): Promise<CaptureResult> {
-    return await new Promise<CaptureResult>((resolve, reject) => {
-        const ws = new WebSocket(DEBUGGER_WS_URL);
-        const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
-        const timeout = setTimeout(() => {
-            fail(createCaptureError('Timed out waiting for the mini program login request. Try tapping login once inside WeChat.'));
-        }, CAPTURE_TIMEOUT_MS);
-
-        let nextId = 1;
-        let settled = false;
-        let matchedRequestId: string | null = null;
-
-        function finish(result: CaptureResult) {
-            if (settled) {
-                return;
-            }
-
-            settled = true;
-            clearTimeout(timeout);
-            ws.close();
-            resolve(result);
-        }
-
-        function fail(error: Error) {
-            if (settled) {
-                return;
-            }
-
-            settled = true;
-            clearTimeout(timeout);
-            for (const item of pending.values()) {
-                item.reject(error);
-            }
-            pending.clear();
-            try {
-                ws.close();
-            }
-            catch {
-                // ignore close errors
-            }
-            reject(error);
-        }
-
-        function sendCommand(method: string, params: Record<string, unknown> = {}) {
-            const id = nextId++;
-            ws.send(JSON.stringify({ id, method, params }));
-            return new Promise<unknown>((commandResolve, commandReject) => {
-                pending.set(id, { resolve: commandResolve, reject: commandReject });
-            });
-        }
-
-        ws.on('open', async () => {
-            try {
-                onStatus('Connected to WMPFDebugger, enabling network inspection.', 'connected');
-                await sendCommand('Network.enable');
-                onStatus('Network inspection is ready. Tap login once in WeChat.', 'ready');
-            }
-            catch (error) {
-                fail(error instanceof Error ? error : createCaptureError('Failed to initialize the network listener.'));
-            }
-        });
-
-        ws.on('message', async (raw: RawData) => {
-            try {
-                const message = JSON.parse(raw.toString()) as {
-                    id?: number;
-                    method?: string;
-                    params?: Record<string, unknown>;
-                    result?: Record<string, unknown>;
-                    error?: { message?: string };
-                };
-
-                if (typeof message.id === 'number') {
-                    const item = pending.get(message.id);
-                    if (!item) {
-                        return;
-                    }
-
-                    pending.delete(message.id);
-                    if (message.error?.message) {
-                        item.reject(createCaptureError(message.error.message));
-                        return;
-                    }
-
-                    item.resolve(message.result);
-                    return;
-                }
-
-                if (message.method !== 'Network.responseReceived') {
-                    return;
-                }
-
-                const responseUrl = String((message.params?.response as { url?: string } | undefined)?.url ?? '');
-                if (!responseUrl.includes('getOpenidByJsCode')) {
-                    return;
-                }
-
-                const requestId = String(message.params?.requestId ?? '');
-                if (!requestId || matchedRequestId === requestId) {
-                    return;
-                }
-
-                matchedRequestId = requestId;
-                onStatus('Detected getOpenidByJsCode. Extracting OpenID now.', 'matched');
-
-                const responseBody = await sendCommand('Network.getResponseBody', { requestId }) as {
-                    body?: string;
-                    base64Encoded?: boolean;
-                };
-                const bodyText = responseBody.base64Encoded
-                    ? Buffer.from(String(responseBody.body ?? ''), 'base64').toString('utf8')
-                    : String(responseBody.body ?? '');
-                const parsed = JSON.parse(bodyText);
-                const openid = typeof parsed?.data === 'string' ? parsed.data.trim() : '';
-
-                if (!openid) {
-                    throw createCaptureError('Matched the target request, but the response did not contain an OpenID.');
-                }
-
-                finish({
-                    openid,
-                    matchedUrl: responseUrl,
-                });
-            }
-            catch (error) {
-                fail(error instanceof Error ? error : createCaptureError('Failed while parsing the debugger response.'));
-            }
-        });
-
-        ws.on('error', (error: Error) => {
-            fail(createCaptureError(`Could not connect to ${DEBUGGER_WS_URL}. ${error.message}`));
-        });
-
-        ws.on('close', () => {
-            if (!settled) {
-                fail(createCaptureError('Debugger connection closed before the OpenID request was captured.'));
-            }
-        });
-    });
-}
-
-async function handleCaptureStream(res: ServerResponse) {
     if (captureInProgress) {
         res.statusCode = 409;
         res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
         sendEvent(res, 'summary', {
             startedAt: new Date().toISOString(),
             completedAt: new Date().toISOString(),
+            mode,
+            engine: requestedEngine,
             openid: null,
             saved: false,
             matchedUrl: null,
-            error: 'Another OpenID capture task is already running.',
+            error: '当前已有 OpenID 捕获任务正在运行，请先取消后再试。',
         } satisfies CaptureSummary);
         res.end();
         return;
     }
 
     captureInProgress = true;
+    const abortController = new AbortController();
+    activeCaptureAbort = abortController;
+
     const summary: CaptureSummary = {
         startedAt: new Date().toISOString(),
+        mode,
+        engine: requestedEngine,
         openid: null,
         saved: false,
+        cancelled: false,
         matchedUrl: null,
+        bypassedConnections: 0,
         error: null,
     };
 
@@ -1577,6 +510,12 @@ async function handleCaptureStream(res: ServerResponse) {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+
+    req.on('close', () => {
+        if (!abortController.signal.aborted && captureInProgress) {
+            abortController.abort();
+        }
+    });
 
     const sendStatus = (message: string, stage: string) => {
         sendEvent(res, 'status', {
@@ -1586,45 +525,154 @@ async function handleCaptureStream(res: ServerResponse) {
         });
     };
 
-    try {
-        sendStatus('Preparing the local capture environment.', 'prepare');
-        let result: CaptureResult;
-        try {
-            const mitmdumpExecutable = await ensureMitmdumpReady(sendStatus);
-            sendStatus('Using mitmproxy for automatic OpenID capture.', 'prepare');
-            result = await captureOpenIdViaMitmproxy(sendStatus, mitmdumpExecutable);
-        }
-        catch (error) {
-            if (!ENABLE_WMPF_DEBUGGER_FALLBACK) {
-                throw error;
-            }
+    let systemProxyModified = false;
 
-            sendStatus(
-                `mitmproxy could not be prepared (${serializeError(error)}). Debugger fallback is explicitly enabled, switching to WMPFDebugger.`,
-                'prepare',
-            );
-            await ensureDebuggerReady(sendStatus);
-            result = await captureOpenIdFromDebugger(sendStatus);
+    try {
+        if (requestedEngine === 'builtin') {
+            sendStatus('正在准备本地单域名自签名证书（仅用于 simp.csuft.edu.cn）。', 'cert');
+            const certs = await ensureLocalCerts(CERTS_DIR, TARGET_SIGN_HOST);
+
+            if (mode === 'pc') {
+                const trustResult = await installRootCa(certs.caPemPath, certs.caCerPath, certs.ca.commonName);
+                sendStatus(
+                    trustResult.alreadyTrusted
+                        ? '本地根证书已受系统信任，跳过重复安装。'
+                        : '本地根证书已安装到当前用户信任库。',
+                    'cert',
+                );
+
+                sendStatus(`正在临时启用本机代理 127.0.0.1:${MITM_PROXY_PORT}（已保存原始快照用于自动还原）。`, 'proxy');
+                const proxyInfo = await enableLocalSystemProxy(ROOT, MITM_PROXY_PORT);
+                systemProxyModified = true;
+                if (proxyInfo.service) {
+                    sendStatus(`已自动识别活跃网络服务「${proxyInfo.service}」并同步开启 HTTP / HTTPS 代理。`, 'proxy');
+                }
+
+                const hit = await runSingleDomainMitmCapture({
+                    listenHost: '127.0.0.1',
+                    listenPort: MITM_PROXY_PORT,
+                    targetHost: TARGET_SIGN_HOST,
+                    ca: certs.ca,
+                    leaf: certs.leaf,
+                    timeoutMs: CAPTURE_TIMEOUT_MS,
+                    signal: abortController.signal,
+                    onStatus: sendStatus,
+                    onTelemetry: (telemetry) => {
+                        summary.bypassedConnections = telemetry.bypassedConnections;
+                        sendEvent(res, 'telemetry', telemetry);
+                    },
+                });
+
+                summary.openid = hit.openid;
+                summary.matchedUrl = hit.matchedUrl;
+                summary.bypassedConnections = hit.bypassedConnections;
+            }
+            else {
+                const lanInfo = await buildLanCaptureInfo();
+                sendEvent(res, 'lan_info', lanInfo);
+                sendStatus(
+                    `局域网捕获服务已启动（${lanInfo.primaryLanIp}:${MITM_PROXY_PORT}），请用 iPhone Safari 扫码安装并信任证书后配置 Wi-Fi 代理。`,
+                    'proxy',
+                );
+
+                const hit = await runSingleDomainMitmCapture({
+                    listenHost: '0.0.0.0',
+                    listenPort: MITM_PROXY_PORT,
+                    targetHost: TARGET_SIGN_HOST,
+                    ca: certs.ca,
+                    leaf: certs.leaf,
+                    lanHost: lanInfo.primaryLanIp,
+                    timeoutMs: Math.max(CAPTURE_TIMEOUT_MS, 240000),
+                    signal: abortController.signal,
+                    onStatus: sendStatus,
+                    onTelemetry: (telemetry) => {
+                        summary.bypassedConnections = telemetry.bypassedConnections;
+                        sendEvent(res, 'telemetry', telemetry);
+                    },
+                });
+
+                summary.openid = hit.openid;
+                summary.matchedUrl = hit.matchedUrl;
+                summary.bypassedConnections = hit.bypassedConnections;
+            }
         }
-        summary.openid = result.openid;
-        summary.matchedUrl = result.matchedUrl;
-        await saveOpenId([...normalizeOpenIds(process.env.openid), result.openid]);
-        summary.saved = true;
-        sendEvent(res, 'found', {
-            openid: result.openid,
-            matchedUrl: result.matchedUrl,
-        });
+        else {
+            try {
+                const result = await captureOpenIdViaLegacyMitmproxy({
+                    root: ROOT,
+                    mitmHome: MITM_HOME,
+                    mitmVenvDir: MITM_VENV_DIR,
+                    mitmCaptureFile: MITM_CAPTURE_FILE,
+                    mitmLogPath: MITM_LOG_PATH,
+                    mitmAddonPath: MITM_ADDON_PATH,
+                    proxyPort: MITM_PROXY_PORT,
+                    timeoutMs: CAPTURE_TIMEOUT_MS,
+                    signal: abortController.signal,
+                    onStatus: sendStatus,
+                });
+                summary.openid = result.openid;
+                summary.matchedUrl = result.matchedUrl;
+            }
+            catch (error) {
+                if (!ENABLE_WMPF_DEBUGGER_FALLBACK || abortController.signal.aborted) {
+                    throw error;
+                }
+                summary.engine = 'wmpf';
+                sendStatus('mitmproxy 不可用，已按配置回退至 WMPFDebugger。', 'prepare');
+                const result = await captureOpenIdViaWmpfDebugger({
+                    root: ROOT,
+                    toolHome: TOOL_HOME,
+                    debuggerDir: DEBUGGER_DIR,
+                    debuggerLogPath: DEBUGGER_LOG_PATH,
+                    debuggerPidPath: DEBUGGER_PID_PATH,
+                    debuggerRepoUrl: DEBUGGER_REPO_URL,
+                    debuggerWsUrl: DEBUGGER_WS_URL,
+                    prepareTimeoutMs: DEBUGGER_PREPARE_TIMEOUT_MS,
+                    captureTimeoutMs: CAPTURE_TIMEOUT_MS,
+                    signal: abortController.signal,
+                    onStatus: sendStatus,
+                });
+                summary.openid = result.openid;
+                summary.matchedUrl = result.matchedUrl;
+            }
+        }
+
+        if (summary.openid) {
+            await saveOpenId([...normalizeOpenIds(process.env.openid), summary.openid]);
+            summary.saved = true;
+            sendEvent(res, 'found', {
+                openid: summary.openid,
+                masked: maskOpenId(summary.openid),
+                matchedUrl: summary.matchedUrl,
+                bypassedConnections: summary.bypassedConnections ?? 0,
+            });
+        }
     }
     catch (error) {
-        summary.error = serializeError(error);
-        sendEvent(res, 'error', {
-            message: summary.error,
-        });
+        if (abortController.signal.aborted) {
+            summary.cancelled = true;
+            summary.error = '已取消 OpenID 捕获，并已恢复系统代理设置。';
+        }
+        else {
+            summary.error = serializeError(error);
+        }
+        sendEvent(res, 'error', { message: summary.error, cancelled: summary.cancelled });
     }
     finally {
+        if (systemProxyModified || hasPendingProxyBackup(ROOT)) {
+            const restored = await restoreSystemProxy(ROOT);
+            if (restored.restored) {
+                sendStatus(restored.detail, 'restored');
+            }
+        }
         summary.completedAt = new Date().toISOString();
         sendEvent(res, 'summary', summary);
-        res.end();
+        if (!res.writableEnded) {
+            res.end();
+        }
+        if (activeCaptureAbort === abortController) {
+            activeCaptureAbort = null;
+        }
         captureInProgress = false;
     }
 }
@@ -1643,7 +691,7 @@ async function handleSignInStream(res: ServerResponse, url: URL) {
             alreadySigned: false,
             account: null,
             task: null,
-            error: 'Another sign-in task is already running.',
+            error: '当前已有签到任务正在执行。',
         } satisfies Summary);
         res.end();
         return;
@@ -1669,7 +717,7 @@ async function handleSignInStream(res: ServerResponse, url: URL) {
             alreadySigned: false,
             account: null,
             task: null,
-            error: 'Please capture or enter an OpenID before signing in.',
+            error: '请先添加或捕获至少一个 OpenID 再执行打卡。',
         } satisfies Summary);
         res.end();
         return;
@@ -1691,20 +739,17 @@ async function handleSignInStream(res: ServerResponse, url: URL) {
     const events = new EventEmitter<MainEvents>();
 
     events.on('start', (activeOpenid) => {
-        sendEvent(res, 'start', { openid: activeOpenid, at: new Date().toISOString() });
+        sendEvent(res, 'start', { openid: maskOpenId(activeOpenid), at: new Date().toISOString() });
     });
-
     events.on('wait', (time) => {
         sendEvent(res, 'wait', { durationMs: time, at: new Date().toISOString() });
     });
-
     events.on('log', (...args) => {
         sendEvent(res, 'log', {
             message: args.map((item) => formatLogPart(item)).join(' ').replace(/\s+/g, ' ').trim(),
             at: new Date().toISOString(),
         });
     });
-
     events.on('signInResult', (_openid, signInResult: AuthTokenResponse) => {
         summary.loginSuccess = true;
         summary.account = {
@@ -1714,7 +759,6 @@ async function handleSignInStream(res: ServerResponse, url: URL) {
         };
         sendEvent(res, 'signInResult', summary.account);
     });
-
     events.on('taskDetail', (_openid, taskDetail: TaskDetails) => {
         summary.withinTimeWindow = true;
         summary.task = {
@@ -1724,17 +768,15 @@ async function handleSignInStream(res: ServerResponse, url: URL) {
         };
         sendEvent(res, 'taskDetail', summary.task);
     });
-
     events.on('signTimeInvalid', (_openid, startTime: string, endTime: string) => {
         summary.withinTimeWindow = false;
-        summary.error = `Current time is outside the sign-in window: ${startTime} - ${endTime}.`;
+        summary.error = `当前时间不在签到窗口内：${startTime} - ${endTime}。`;
         sendEvent(res, 'signTimeInvalid', {
             signStartTime: startTime,
             signEndTime: endTime,
             message: summary.error,
         });
     });
-
     events.on('recordStatus', (_openid, recordStatus: RecordStatus) => {
         summary.signStatus = recordStatus.signStatusName;
         summary.alreadySigned = recordStatus.signStatus === 0;
@@ -1745,19 +787,13 @@ async function handleSignInStream(res: ServerResponse, url: URL) {
             taskName: recordStatus.taskName,
         });
     });
-
     events.on('signRecordResponse', (_openid, signRecordResponse: boolean) => {
         summary.signedSuccess = signRecordResponse;
-        sendEvent(res, 'signRecordResponse', {
-            signedSuccess: signRecordResponse,
-        });
+        sendEvent(res, 'signRecordResponse', { signedSuccess: signRecordResponse });
     });
-
     events.on('error', (error) => {
         summary.error = serializeError(error);
-        sendEvent(res, 'error', {
-            message: summary.error,
-        });
+        sendEvent(res, 'error', { message: summary.error });
     });
 
     try {
@@ -1765,14 +801,14 @@ async function handleSignInStream(res: ServerResponse, url: URL) {
     }
     catch (error) {
         summary.error = serializeError(error);
-        sendEvent(res, 'error', {
-            message: summary.error,
-        });
+        sendEvent(res, 'error', { message: summary.error });
     }
     finally {
         summary.completedAt = new Date().toISOString();
         sendEvent(res, 'summary', summary);
-        res.end();
+        if (!res.writableEnded) {
+            res.end();
+        }
         runInProgress = false;
     }
 }
@@ -1786,13 +822,47 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
 
     try {
+        if (req.method === 'GET' && url.pathname === '/api/health') {
+            sendJson(res, 200, {
+                ok: true,
+                version: APP_VERSION,
+                platform: process.platform,
+                proxyBackupPending: hasPendingProxyBackup(ROOT),
+                captureActive: captureInProgress,
+            });
+            return;
+        }
+
         if (req.method === 'GET' && url.pathname === '/api/config') {
-            sendJson(res, 200, readConfig());
+            sendJson(res, 200, await readConfig());
+            return;
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/config') {
+            const payload = await readJson<{
+                openid?: string;
+                openids?: string[] | string;
+                labels?: Record<string, string>;
+            }>(req);
+            const openids = payload.openids ?? payload.openid ?? '';
+            await saveOpenId(openids, payload.labels);
+            sendJson(res, 200, await readConfig());
+            return;
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/accounts/verify') {
+            const payload = await readJson<{ openid?: string }>(req);
+            const snapshot = await verifySingleOpenId(payload.openid ?? '');
+            sendJson(res, 200, snapshot);
             return;
         }
 
         if (req.method === 'GET' && url.pathname === '/api/debugger/status') {
-            sendJson(res, 200, await getDebuggerStatus());
+            sendJson(res, 200, await getDebuggerStatus({
+                debuggerDir: DEBUGGER_DIR,
+                debuggerLogPath: DEBUGGER_LOG_PATH,
+                debuggerWsUrl: DEBUGGER_WS_URL,
+            }));
             return;
         }
 
@@ -1801,24 +871,136 @@ const server = createServer(async (req, res) => {
             return;
         }
 
-        if (req.method === 'POST' && url.pathname === '/api/config') {
-            const payload = await readJson<{ openid?: string; openids?: string[] | string }>(req);
-            const openids = payload.openids ?? payload.openid ?? '';
-            await saveOpenId(openids);
-            sendJson(res, 200, readConfig());
-            return;
-        }
-
         if (req.method === 'POST' && url.pathname === '/api/schedule') {
             const payload = await readJson<Partial<ScheduleConfig>>(req);
             const saved = await saveScheduleConfig(payload);
-            applyRuntimeSchedule(saved);
+            await applyRuntimeSchedule(saved);
             sendJson(res, 200, await buildScheduleResponse(saved));
             return;
         }
 
+        if (req.method === 'GET' && url.pathname === '/api/capture/lan-info') {
+            sendJson(res, 200, await buildLanCaptureInfo());
+            return;
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/capture/cancel') {
+            if (activeCaptureAbort) {
+                activeCaptureAbort.abort();
+                sendJson(res, 200, { cancelled: true, message: '已请求中止当前 OpenID 捕获并还原代理。' });
+            }
+            else {
+                const restored = await restoreSystemProxy(ROOT, { forceDisableLocalPort: MITM_PROXY_PORT });
+                sendJson(res, 200, { cancelled: false, restored: restored.restored, message: restored.detail });
+            }
+            return;
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/capture/parse') {
+            const payload = await readJson<{ rawText?: string }>(req);
+            const candidates = extractOpenIdsFromText(payload.rawText ?? '');
+            sendJson(res, 200, { candidates });
+            return;
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/capture/restore-proxy') {
+            if (activeCaptureAbort) {
+                activeCaptureAbort.abort();
+            }
+            const result = await restoreSystemProxy(ROOT, { forceDisableLocalPort: MITM_PROXY_PORT });
+            startupProxyHealedNotice = null;
+            sendJson(res, 200, result);
+            return;
+        }
+
+        if (req.method === 'GET' && url.pathname === '/api/capture/cert/status') {
+            const certs = await ensureLocalCerts(CERTS_DIR, TARGET_SIGN_HOST);
+            const trusted = await isRootCaTrusted(certs.caPemPath, certs.caCerPath, certs.ca.commonName);
+            sendJson(res, 200, {
+                exists: true,
+                trusted,
+                commonName: certs.ca.commonName,
+                fingerprintSha256: certs.ca.fingerprintSha256,
+                notAfter: certs.ca.notAfter,
+                caPemPath: certs.caPemPath,
+            });
+            return;
+        }
+
+        if (req.method === 'POST' && url.pathname === '/api/capture/cert/install') {
+            const certs = await ensureLocalCerts(CERTS_DIR, TARGET_SIGN_HOST);
+            const installRes = await installRootCa(certs.caPemPath, certs.caCerPath, certs.ca.commonName);
+            sendJson(res, 200, {
+                trusted: true,
+                alreadyTrusted: installRes.alreadyTrusted,
+                commonName: certs.ca.commonName,
+                fingerprintSha256: certs.ca.fingerprintSha256,
+            });
+            return;
+        }
+
+        if (req.method === 'DELETE' && url.pathname === '/api/capture/cert') {
+            const caPemPath = path.join(CERTS_DIR, 'root-ca.pem');
+            const result = await uninstallRootCa(CERTS_DIR, caPemPath, 'CSUFT Pingan Daka Local CA');
+            sendJson(res, 200, result);
+            return;
+        }
+
+        if (req.method === 'GET' && url.pathname === '/api/logs/history') {
+            const daysParam = Number(url.searchParams.get('days') ?? '90');
+            sendJson(res, 200, await loadLogHistory(ROOT, daysParam));
+            return;
+        }
+
+        if (req.method === 'GET' && url.pathname === '/api/logs/file') {
+            const rel = url.searchParams.get('rel') ?? '';
+            if (!rel) {
+                sendJson(res, 400, { error: '缺少日志相对路径 rel。' });
+                return;
+            }
+            const content = await readScheduleLogFile(ROOT, rel, true);
+            sendJson(res, 200, { relPath: rel, content });
+            return;
+        }
+
+        // 本机直接访问证书引导/下载（与 8866 局域网端口保持一致）
+        if (req.method === 'GET' && url.pathname === '/cert-setup') {
+            const info = await buildLanCaptureInfo();
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.end(buildMobileSetupHtml({
+                lanHost: info.primaryLanIp,
+                proxyPort: MITM_PROXY_PORT,
+                commonName: info.certCommonName,
+            }));
+            return;
+        }
+
+        if (req.method === 'GET' && (url.pathname === '/ca.cer' || url.pathname === '/ca.crt')) {
+            const certs = await ensureLocalCerts(CERTS_DIR, TARGET_SIGN_HOST);
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/pkix-cert');
+            res.setHeader('Content-Disposition', 'attachment; filename="csuft-pingan-ca.cer"');
+            res.end(certs.ca.certDer);
+            return;
+        }
+
+        if (req.method === 'GET' && url.pathname === '/ca.mobileconfig') {
+            const info = await buildLanCaptureInfo();
+            const certs = await ensureLocalCerts(CERTS_DIR, TARGET_SIGN_HOST);
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/x-apple-aspen-config');
+            res.setHeader('Content-Disposition', 'attachment; filename="csuft-pingan-ca.mobileconfig"');
+            res.end(buildIosMobileConfig(certs.ca.certDer, {
+                commonName: certs.ca.commonName,
+                lanHost: info.primaryLanIp,
+                proxyPort: MITM_PROXY_PORT,
+            }));
+            return;
+        }
+
         if (req.method === 'GET' && url.pathname === '/api/openid/capture/stream') {
-            await handleCaptureStream(res);
+            await handleCaptureStream(req, res, url);
             return;
         }
 
@@ -1828,31 +1010,39 @@ const server = createServer(async (req, res) => {
         }
 
         const proxied = await maybeProxyWebDevServer(req, res, url.pathname, url.search);
-        if (proxied) {
-            return;
-        }
+        if (proxied) return;
 
         const served = await maybeServeStatic(res, url.pathname);
-        if (served) {
-            return;
-        }
+        if (served) return;
 
         sendJson(res, 404, { error: 'Not Found' });
     }
     catch (error) {
-        sendJson(res, 500, { error: serializeError(error) });
+        sendJson(res, error instanceof ScheduleConfigError ? 400 : 500, { error: serializeError(error) });
     }
 });
 
-loadScheduleConfig()
-    .then((config) => {
-        applyRuntimeSchedule(config);
-        server.listen(PORT, '127.0.0.1', () => {
-            console.log(`Unsafe dorm server listening on http://127.0.0.1:${PORT}`);
-            console.log(`Schedule runtime active: ${getRuntimeScheduleStatus().active ? 'yes' : 'no'}`);
-        });
-    })
-    .catch((error) => {
-        console.error('Failed to initialize schedule runtime:', error);
-        process.exit(1);
+async function bootstrap() {
+    installProcessExitProxyGuard(ROOT);
+
+    // 代理崩溃自愈：启动时若发现上次异常退出遗留的系统代理快照，立刻自动还原
+    if (hasPendingProxyBackup(ROOT)) {
+        const healed = await restoreSystemProxy(ROOT);
+        startupProxyHealedNotice = healed.restored
+            ? `检测到上次捕获未正常退出，启动时已自动还原系统代理（${healed.detail}）。`
+            : healed.detail;
+        console.warn(`[proxy-guard] ${startupProxyHealedNotice}`);
+    }
+
+    const config = await loadScheduleConfig();
+    await applyRuntimeSchedule(config);
+    server.listen(PORT, '127.0.0.1', () => {
+        console.log(`CSUFT Pingan Daka v${APP_VERSION} listening on http://127.0.0.1:${PORT}`);
+        console.log(`Schedule runtime active: ${getRuntimeScheduleStatus().active ? 'yes' : 'no'}`);
     });
+}
+
+bootstrap().catch((error) => {
+    console.error('Failed to initialize server:', error);
+    process.exit(1);
+});

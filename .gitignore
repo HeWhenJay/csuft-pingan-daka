@@ -29,6 +29,22 @@ lerna-debug.log*
 # Diagnostic reports (https://nodejs.org/api/report.html)
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
+# Local configuration, captured credentials, and scheduler state
+.codex-tools/
+
+# Runtime temporary files, caches, logs, and system scheduler descriptors
+.runtime/
+.DS_Store
+.workbuddy/
+总日志/
+
+# Generated per-machine LaunchAgent definitions and runtime logs
+automation/launchd/jobs/*.plist
+automation/launchd/logs/*
+!automation/launchd/logs/.gitignore
+automation/launchd/archive/*
+!automation/launchd/archive/.gitkeep
+
 # Runtime data
 pids
 *.pid

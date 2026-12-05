@@ -1,5 +1,8 @@
 import 'dotenv/config';
 import process from 'node:process';
+import { realpathSync } from 'node:fs';
+import { mkdir, open, readFile, stat, unlink } from 'node:fs/promises';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mainLoop } from './index.js';
 import {
@@ -11,11 +14,69 @@ import {
 } from '../scheduler.js';
 import { ensureScheduleLogDir, writeScheduleLog, type ScheduleLogResult } from '../schedule-logging.js';
 
+const RUNNER_LOCK_PATH = path.join(process.cwd(), '.codex-tools', 'schedule-runner.lock');
+const STALE_LOCK_AGE_MS = 30 * 60 * 1000;
+
 function buildResultMessage(successCount: number, skippedCount: number, failureCount: number) {
     return `自动签到统计：成功 ${successCount}，跳过 ${skippedCount}，失败 ${failureCount}。`;
 }
 
-export async function runScheduledSignIn() {
+async function acquireRunnerLock() {
+    await mkdir(path.dirname(RUNNER_LOCK_PATH), { recursive: true });
+    const token = `${process.pid}:${Date.now()}`;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const handle = await open(RUNNER_LOCK_PATH, 'wx');
+            try {
+                await handle.writeFile(token, 'utf8');
+                return token;
+            }
+            catch (error) {
+                await handle.close().catch(() => undefined);
+                await unlink(RUNNER_LOCK_PATH).catch(() => undefined);
+                throw error;
+            }
+            finally {
+                await handle.close().catch(() => undefined);
+            }
+        }
+        catch (error) {
+            const code = error instanceof Error && 'code' in error ? String(error.code) : '';
+            if (code !== 'EEXIST') {
+                throw error;
+            }
+
+            try {
+                const lockStat = await stat(RUNNER_LOCK_PATH);
+                if (Date.now() - lockStat.mtimeMs <= STALE_LOCK_AGE_MS) {
+                    return null;
+                }
+
+                await unlink(RUNNER_LOCK_PATH);
+            }
+            catch {
+                return null;
+            }
+        }
+    }
+
+    return null;
+}
+
+async function releaseRunnerLock(token: string) {
+    try {
+        const current = await readFile(RUNNER_LOCK_PATH, 'utf8');
+        if (current === token) {
+            await unlink(RUNNER_LOCK_PATH);
+        }
+    }
+    catch {
+        // The lock may already have been removed during cleanup.
+    }
+}
+
+async function runScheduledSignInUnlocked() {
     await ensureScheduleLogDir();
 
     const startedAt = new Date();
@@ -147,11 +208,28 @@ export async function runScheduledSignIn() {
     }
 }
 
-const isDirectRun = process.argv[1] != null && fileURLToPath(import.meta.url) === process.argv[1];
+export async function runScheduledSignIn() {
+    const lockToken = await acquireRunnerLock();
+    if (!lockToken) {
+        console.error('已有自动打卡任务正在运行，本次触发已跳过。');
+        return;
+    }
+
+    try {
+        await runScheduledSignInUnlocked();
+    }
+    finally {
+        await releaseRunnerLock(lockToken);
+    }
+}
+
+const entryFile = process.argv[1];
+const isDirectRun = entryFile != null
+    && realpathSync(path.resolve(entryFile)) === realpathSync(fileURLToPath(import.meta.url));
 
 if (isDirectRun) {
     runScheduledSignIn().catch((error) => {
-        console.error('Scheduled runner failed:', error);
+        console.error('自动打卡任务执行失败：', error);
         process.exitCode = 1;
     });
 }

@@ -1,23 +1,40 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+    Activity,
+    BadgeCheck,
     CalendarDays,
     CalendarRange,
-    BadgeCheck,
+    Check,
+    CheckCircle2,
     CircleAlert,
     Clock3,
+    Copy,
+    Eye,
+    EyeOff,
     KeyRound,
     LoaderCircle,
     Moon,
-    Plus,
     Palette,
+    Plus,
     Radar,
+    RotateCcw,
     Save,
     Send,
+    ShieldAlert,
     ShieldCheck,
+    Sparkles,
     Sun,
+    Terminal,
     Trash2,
     UserRound,
 } from 'lucide-react';
+import CaptureSection from './components/CaptureSection.jsx';
+import HeatmapSection from './components/HeatmapSection.jsx';
+import {
+    buildDemoHistory,
+    buildDemoLogContent,
+    DEMO_ACCOUNTS,
+} from './demoData.js';
 
 const appearanceAccents = [
     { id: 'teal', label: '青绿', value: '#0f766e' },
@@ -33,13 +50,22 @@ function getStoredAppearance() {
             : window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
         const accent = appearanceAccents.some((option) => option.id === stored.accent) ? stored.accent : 'teal';
         return { theme, accent };
-    } catch {
+    }
+    catch {
         return { theme: 'light', accent: 'teal' };
     }
 }
 
-// 前端总控页面：
-// 负责多 OpenID 管理、手动签到、OpenID 抓取和定时任务配置。
+function isDemoModeUrl() {
+    try {
+        const params = new URLSearchParams(window.location.search);
+        return params.get('demo') === '1' || params.get('demo') === 'true';
+    }
+    catch {
+        return false;
+    }
+}
+
 const initialSummary = {
     loginSuccess: false,
     withinTimeWindow: null,
@@ -56,19 +82,21 @@ const initialSummary = {
 const initialCaptureSummary = {
     startedAt: null,
     completedAt: null,
+    mode: 'pc',
+    engine: 'builtin',
     openid: null,
     saved: false,
+    cancelled: false,
     matchedUrl: null,
+    bypassedConnections: 0,
     error: null,
 };
 
-const initialDebuggerStatus = {
-    installed: false,
-    dependenciesInstalled: false,
-    running: false,
-    wsUrl: '',
-    repoDir: '',
-    logPath: '',
+const initialCaptureTelemetry = {
+    bypassedConnections: 0,
+    targetConnections: 0,
+    targetRequests: 0,
+    remainingSec: 120,
 };
 
 const initialSchedule = {
@@ -86,11 +114,23 @@ const initialSchedule = {
 
 const initialScheduleMeta = {
     runtimeActive: false,
+    durable: false,
     driver: 'node-cron',
     cronPattern: '',
     timezone: 'Asia/Shanghai',
     lastTriggeredAt: null,
+    taskName: null,
+    location: null,
+    runtimeError: null,
 };
+
+function maskOpenId(value) {
+    const trimmed = String(value ?? '').trim();
+    if (trimmed.length <= 10) {
+        return `${trimmed.slice(0, 2)}****${trimmed.slice(-2)}`;
+    }
+    return `${trimmed.slice(0, 4)}••••••••${trimmed.slice(-4)}`;
+}
 
 function formatClock(value) {
     return new Intl.DateTimeFormat('zh-CN', {
@@ -101,10 +141,7 @@ function formatClock(value) {
 }
 
 function formatDateTime(value) {
-    if (!value) {
-        return '未开始';
-    }
-
+    if (!value) return '未开始';
     return new Intl.DateTimeFormat('zh-CN', {
         month: '2-digit',
         day: '2-digit',
@@ -112,6 +149,28 @@ function formatDateTime(value) {
         minute: '2-digit',
         second: '2-digit',
     }).format(new Date(value));
+}
+
+function formatDateTimeVerbose(value) {
+    if (!value) return '未设置';
+    return new Intl.DateTimeFormat('zh-CN', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+    }).format(new Date(value));
+}
+
+function formatCountdown(targetIso, nowDate) {
+    if (!targetIso) return '未开启';
+    const diffMs = Date.parse(targetIso) - nowDate.getTime();
+    if (Number.isNaN(diffMs) || diffMs <= 0) return '即将执行';
+    const totalSec = Math.floor(diffMs / 1000);
+    const hours = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 function createLog(message, tone = 'neutral') {
@@ -123,45 +182,10 @@ function createLog(message, tone = 'neutral') {
     };
 }
 
-function formatDateTimeVerbose(value) {
-    if (!value) {
-        return '未设置';
-    }
-
-    return new Intl.DateTimeFormat('zh-CN', {
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-    }).format(new Date(value));
-}
-
 function statusTone(summary) {
-    if (summary.error) {
-        return 'error';
-    }
-
-    if (summary.signedSuccess || summary.alreadySigned) {
-        return 'success';
-    }
-
-    if (summary.withinTimeWindow === false) {
-        return 'warning';
-    }
-
-    return 'neutral';
-}
-
-function captureTone(summary) {
-    if (summary.error) {
-        return 'error';
-    }
-
-    if (summary.openid) {
-        return 'success';
-    }
-
+    if (summary.error) return 'error';
+    if (summary.signedSuccess || summary.alreadySigned) return 'success';
+    if (summary.withinTimeWindow === false) return 'warning';
     return 'neutral';
 }
 
@@ -180,28 +204,96 @@ function joinOpenIds(openids) {
 }
 
 export default function App() {
+    const isDemo = useMemo(() => isDemoModeUrl(), []);
     const [appearance, setAppearance] = useState(getStoredAppearance);
     const [clock, setClock] = useState(() => new Date());
     const [openidInput, setOpenidInput] = useState('');
-    const [openidList, setOpenidList] = useState([]);
-    const [savedOpenidList, setSavedOpenidList] = useState([]);
-    const [debuggerWsUrl, setDebuggerWsUrl] = useState('');
-    const [logs, setLogs] = useState([
-        createLog('控制台已就绪。'),
+    const [openidList, setOpenidList] = useState(() => (isDemo ? DEMO_ACCOUNTS.map((a) => a.openid) : []));
+    const [savedOpenidList, setSavedOpenidList] = useState(() => (isDemo ? DEMO_ACCOUNTS.map((a) => a.openid) : []));
+    const [accountLabels, setAccountLabels] = useState(() => (
+        isDemo ? Object.fromEntries(DEMO_ACCOUNTS.map((a) => [a.openid, a.label])) : {}
+    ));
+    const [verifyMap, setVerifyMap] = useState(() => (
+        isDemo ? Object.fromEntries(DEMO_ACCOUNTS.map((a) => [a.openid, a.lastVerify])) : {}
+    ));
+    const [verifyingIds, setVerifyingIds] = useState({});
+    const [revealedIds, setRevealedIds] = useState({});
+    const [copiedId, setCopiedId] = useState('');
+
+    const [configMeta, setConfigMeta] = useState({
+        version: '2.0.0',
+        platform: 'darwin',
+        proxyPort: 8866,
+        targetHost: 'simp.csuft.edu.cn',
+        lanIps: ['192.168.1.42'],
+        certTrusted: isDemo,
+        certExists: isDemo,
+        proxyBackupPending: false,
+        startupProxyHealedNotice: null,
+    });
+    const [lanInfo, setLanInfo] = useState(null);
+
+    const [logs, setLogs] = useState(() => [
+        createLog(
+            isDemo
+                ? '已进入脱敏演示模式：当前所有账号、热力图与捕获动画均为合成演示数据。'
+                : '控制台已连接，内置零依赖单域名捕获引擎就绪。',
+            isDemo ? 'success' : 'neutral',
+        ),
     ]);
     const [summary, setSummary] = useState(initialSummary);
+
+    // 捕获相关状态
+    const [captureMode, setCaptureMode] = useState('pc');
+    const [captureEngine, setCaptureEngine] = useState('builtin');
     const [captureSummary, setCaptureSummary] = useState(initialCaptureSummary);
-    const [debuggerStatus, setDebuggerStatus] = useState(initialDebuggerStatus);
-    const [schedule, setSchedule] = useState(initialSchedule);
-    const [scheduleMeta, setScheduleMeta] = useState(initialScheduleMeta);
+    const [captureStatus, setCaptureStatus] = useState('单域名精准捕获就绪（仅监听 simp.csuft.edu.cn，零 Python 依赖）。');
+    const [captureStage, setCaptureStage] = useState('idle');
+    const [captureTelemetry, setCaptureTelemetry] = useState(initialCaptureTelemetry);
+    const captureSourceRef = useRef(null);
+    const demoTimersRef = useRef([]);
+
+    // 定时任务与历史热力图
+    const [schedule, setSchedule] = useState(() => (
+        isDemo
+            ? {
+                ...initialSchedule,
+                enabled: true,
+                mode: 'daily',
+                time: '21:05',
+                lastResult: 'success',
+                lastAttemptAt: new Date(Date.now() - 5 * 3600 * 1000).toISOString(),
+                nextRunAt: new Date(Date.now() + 18 * 3600 * 1000 + 42 * 60 * 1000).toISOString(),
+            }
+            : initialSchedule
+    ));
+    const [scheduleMeta, setScheduleMeta] = useState(() => (
+        isDemo
+            ? {
+                ...initialScheduleMeta,
+                runtimeActive: true,
+                durable: true,
+                driver: 'launchd',
+                taskName: 'com.csuft.pingan-daka.schedule',
+                location: '~/Library/LaunchAgents/com.csuft.pingan-daka.schedule.plist',
+            }
+            : initialScheduleMeta
+    ));
     const [scheduleDateInput, setScheduleDateInput] = useState('');
-    const [captureStatus, setCaptureStatus] = useState('捕获服务未启动。');
+    const [logHistory, setLogHistory] = useState(() => (isDemo ? buildDemoHistory() : null));
+    const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+
     const [isSaving, setIsSaving] = useState(false);
     const [isSavingSchedule, setIsSavingSchedule] = useState(false);
     const [isRunning, setIsRunning] = useState(false);
     const [isCapturing, setIsCapturing] = useState(false);
     const [inlineError, setInlineError] = useState('');
-    const [serverReady, setServerReady] = useState(false);
+    const [inlineSuccess, setInlineSuccess] = useState('');
+    const [serverReady, setServerReady] = useState(isDemo);
+
+    const appendLog = useCallback((message, tone = 'neutral') => {
+        setLogs((current) => [createLog(message, tone), ...current.slice(0, 149)]);
+    }, []);
 
     useLayoutEffect(() => {
         document.documentElement.dataset.theme = appearance.theme;
@@ -210,136 +302,168 @@ export default function App() {
     }, [appearance]);
 
     useEffect(() => {
-        const timer = window.setInterval(() => {
-            setClock(new Date());
-        }, 1000);
-
+        const timer = window.setInterval(() => setClock(new Date()), 1000);
         return () => window.clearInterval(timer);
     }, []);
 
-    useEffect(() => {
-        let cancelled = false;
+    useEffect(() => () => {
+        for (const id of demoTimersRef.current) {
+            window.clearTimeout(id);
+            window.clearInterval(id);
+        }
+        captureSourceRef.current?.close();
+    }, []);
 
+    const refreshLanInfo = useCallback(async () => {
+        try {
+            const res = await fetch('/api/capture/lan-info');
+            if (res.ok) {
+                const data = await res.json();
+                setLanInfo(data);
+            }
+        }
+        catch {
+            // ignore in offline/demo fallback
+        }
+    }, []);
+
+    const refreshLogHistory = useCallback(async () => {
+        if (isDemo) {
+            setLogHistory(buildDemoHistory());
+            return;
+        }
+        setIsLoadingHistory(true);
+        try {
+            const res = await fetch('/api/logs/history?days=90');
+            if (res.ok) {
+                const data = await res.json();
+                setLogHistory(data);
+            }
+        }
+        catch {
+            // keep previous state
+        }
+        finally {
+            setIsLoadingHistory(false);
+        }
+    }, [isDemo]);
+
+    const applyConfigPayload = useCallback((config) => {
+        const accounts = Array.isArray(config.accounts) ? config.accounts : [];
+        const nextOpenids = parseOpenIds(config.openids ?? config.openid ?? '');
+        setOpenidList(nextOpenids);
+        setSavedOpenidList(nextOpenids);
+
+        const nextLabels = {};
+        const nextVerify = {};
+        for (const acc of accounts) {
+            if (acc.label) nextLabels[acc.openid] = acc.label;
+            if (acc.lastVerify) nextVerify[acc.openid] = acc.lastVerify;
+        }
+        setAccountLabels(nextLabels);
+        setVerifyMap((prev) => ({ ...prev, ...nextVerify }));
+
+        setConfigMeta({
+            version: config.version ?? '2.0.0',
+            platform: config.platform ?? 'darwin',
+            proxyPort: config.proxyPort ?? 8866,
+            targetHost: config.targetHost ?? 'simp.csuft.edu.cn',
+            lanIps: config.lanIps ?? [],
+            certTrusted: Boolean(config.certTrusted),
+            certExists: Boolean(config.certExists),
+            proxyBackupPending: Boolean(config.proxyBackupPending),
+            startupProxyHealedNotice: config.startupProxyHealedNotice ?? null,
+        });
+    }, []);
+
+    useEffect(() => {
+        if (isDemo) {
+            refreshLanInfo();
+            return;
+        }
+
+        let cancelled = false;
         async function loadInitialData() {
             try {
-                const [configResponse, debuggerResponse, scheduleResponse] = await Promise.all([
+                const [configRes, scheduleRes, historyRes] = await Promise.all([
                     fetch('/api/config'),
-                    fetch('/api/debugger/status'),
                     fetch('/api/schedule'),
+                    fetch('/api/logs/history?days=90'),
                 ]);
-                const config = await configResponse.json();
-                const debuggerData = await debuggerResponse.json();
-                const scheduleData = await scheduleResponse.json();
+                const config = await configRes.json();
+                const scheduleData = await scheduleRes.json();
+                const historyData = historyRes.ok ? await historyRes.json() : null;
 
                 if (!cancelled) {
-                    const nextOpenids = parseOpenIds(config.openids ?? config.openid ?? '');
-                    setOpenidList(nextOpenids);
-                    setSavedOpenidList(nextOpenids);
-                    setDebuggerWsUrl(config.debuggerWsUrl ?? '');
-                    setDebuggerStatus(debuggerData);
+                    applyConfigPayload(config);
                     setSchedule(scheduleData.config ?? initialSchedule);
                     setScheduleMeta({
                         runtimeActive: scheduleData.runtimeActive ?? false,
+                        durable: scheduleData.durable ?? false,
                         driver: scheduleData.driver ?? 'node-cron',
                         cronPattern: scheduleData.cronPattern ?? '',
                         timezone: scheduleData.timezone ?? 'Asia/Shanghai',
                         lastTriggeredAt: scheduleData.lastTriggeredAt ?? null,
+                        taskName: scheduleData.taskName ?? null,
+                        location: scheduleData.location ?? null,
+                        runtimeError: scheduleData.runtimeError ?? null,
                     });
+                    if (historyData) setLogHistory(historyData);
                     setServerReady(true);
+                    refreshLanInfo();
                 }
             }
             catch (error) {
                 if (!cancelled) {
-                    setInlineError(error instanceof Error ? error.message : '无法连接本地服务。');
+                    setInlineError(error instanceof Error ? error.message : '无法连接本地服务，请确认服务已启动。');
                 }
             }
         }
 
         loadInitialData();
-        return () => {
-            cancelled = true;
-        };
-    }, []);
+        return () => { cancelled = true; };
+    }, [applyConfigPayload, isDemo, refreshLanInfo]);
 
     const pendingChanges = joinOpenIds(openidList) !== joinOpenIds(savedOpenidList);
     const runAccountCount = parseOpenIds([...openidList, ...parseOpenIds(openidInput)]).length;
-    const captureButtonLabel = '启动捕获';
+
+    const validAccountCount = useMemo(
+        () => openidList.filter((id) => verifyMap[id]?.valid).length,
+        [openidList, verifyMap],
+    );
 
     const headline = useMemo(() => {
-        if (summary.signedSuccess) {
-            return '签到成功';
-        }
-
-        if (summary.alreadySigned) {
-            return '今日已签到';
-        }
-
-        if (summary.withinTimeWindow === false) {
-            return '不在签到时段';
-        }
-
-        if (summary.error) {
-            return '签到任务失败';
-        }
-
-        if (isRunning) {
-            return '正在执行签到任务';
-        }
-
-        if (isCapturing) {
-            return '正在启动捕获服务';
-        }
-
-        return '等待执行';
+        if (summary.signedSuccess) return '打卡成功';
+        if (summary.alreadySigned) return '今日已完成打卡';
+        if (summary.withinTimeWindow === false) return '当前不在打卡时段';
+        if (summary.error) return '打卡失败';
+        if (isRunning) return '正在执行打卡';
+        if (isCapturing) return '正在精准监听 OpenID';
+        return '系统就绪 · 等待执行';
     }, [isCapturing, isRunning, summary]);
-
-    async function refreshDebuggerStatus() {
-        try {
-            const response = await fetch('/api/debugger/status');
-            const data = await response.json();
-            setDebuggerStatus(data);
-        }
-        catch {
-            // keep current status when refresh fails
-        }
-    }
-
-    async function refreshSchedule() {
-        try {
-            const response = await fetch('/api/schedule');
-            const data = await response.json();
-            setSchedule(data.config ?? initialSchedule);
-            setScheduleMeta({
-                runtimeActive: data.runtimeActive ?? false,
-                driver: data.driver ?? 'node-cron',
-                cronPattern: data.cronPattern ?? '',
-                timezone: data.timezone ?? 'Asia/Shanghai',
-                lastTriggeredAt: data.lastTriggeredAt ?? null,
-            });
-        }
-        catch {
-            // keep current schedule when refresh fails
-        }
-    }
 
     function addOpenId(candidate = openidInput) {
         const normalized = parseOpenIds(candidate);
-        if (normalized.length === 0) {
-            return false;
-        }
-
-        let changed = false;
-        setOpenidList((current) => {
-            const next = Array.from(new Set([...current, ...normalized]));
-            changed = next.length !== current.length;
-            return next;
-        });
+        if (normalized.length === 0) return false;
+        setOpenidList((current) => Array.from(new Set([...current, ...normalized])));
         setOpenidInput('');
-        return changed;
+        setInlineError('');
+        return true;
     }
 
     function removeOpenId(target) {
         setOpenidList((current) => current.filter((item) => item !== target));
+    }
+
+    async function copyToClipboard(text, key) {
+        try {
+            await navigator.clipboard.writeText(text);
+            setCopiedId(key);
+            window.setTimeout(() => setCopiedId((cur) => (cur === key ? '' : cur)), 1600);
+        }
+        catch {
+            // ignore clipboard failure
+        }
     }
 
     async function handleSave() {
@@ -348,47 +472,108 @@ export default function App() {
             setInlineError('请先添加至少一个 OpenID。');
             return;
         }
-
         setOpenidList(normalizedList);
         setIsSaving(true);
         setInlineError('');
+        setInlineSuccess('');
+
+        if (isDemo) {
+            window.setTimeout(() => {
+                setSavedOpenidList(normalizedList);
+                setOpenidInput('');
+                setIsSaving(false);
+                setInlineSuccess('演示模式：账号与备注已保存。');
+                appendLog(`已保存 ${normalizedList.length} 个打卡账号与备注。`, 'success');
+            }, 300);
+            return;
+        }
 
         try {
             const response = await fetch('/api/config', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ openids: normalizedList }),
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ openids: normalizedList, labels: accountLabels }),
             });
             const data = await response.json();
-
-            if (!response.ok) {
-                throw new Error(data.error ?? '保存失败');
-            }
-
-            const savedList = parseOpenIds(data.openids ?? data.openid ?? '');
-            setOpenidList(savedList);
-            setSavedOpenidList(savedList);
+            if (!response.ok) throw new Error(data.error ?? '保存账号失败。');
+            applyConfigPayload(data);
             setOpenidInput('');
-            setLogs((current) => [
-                createLog('账号配置已保存。', 'success'),
-                ...current,
-            ]);
+            setInlineSuccess('账号列表与备注已写入本地配置。');
+            appendLog(`已保存 ${normalizedList.length} 个打卡账号。`, 'success');
         }
         catch (error) {
-            setInlineError(error instanceof Error ? error.message : '保存失败');
+            setInlineError(error instanceof Error ? error.message : '保存账号失败。');
         }
         finally {
             setIsSaving(false);
         }
     }
 
-    function addScheduleDate() {
-        if (!scheduleDateInput) {
+    async function handleVerifyAccount(openid) {
+        setVerifyingIds((prev) => ({ ...prev, [openid]: true }));
+        appendLog(`正在只读校验账号 ${maskOpenId(openid)} 连通性（不触发实际打卡）...`);
+
+        if (isDemo) {
+            window.setTimeout(() => {
+                const existing = DEMO_ACCOUNTS.find((a) => a.openid === openid)?.lastVerify;
+                const snapshot = existing ?? {
+                    valid: true,
+                    checkedAt: new Date().toISOString(),
+                    latencyMs: 78,
+                    userName: '新捕获账号',
+                    schoolName: '中南林业科技大学',
+                    accountNo: '2024****0199',
+                    taskName: '2026春季晚归平安打卡',
+                    signStatusName: '未签到',
+                    alreadySigned: false,
+                    signStartTime: '20:30:00',
+                    signEndTime: '23:00:00',
+                    error: null,
+                };
+                setVerifyMap((prev) => ({ ...prev, [openid]: snapshot }));
+                setVerifyingIds((prev) => ({ ...prev, [openid]: false }));
+                appendLog(`连通性通过：${snapshot.userName}（${snapshot.latencyMs}ms · ${snapshot.signStatusName}）`, 'success');
+            }, 520);
             return;
         }
 
+        try {
+            const res = await fetch('/api/accounts/verify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ openid }),
+            });
+            const data = await res.json();
+            setVerifyMap((prev) => ({ ...prev, [openid]: data }));
+            if (data.valid) {
+                if (data.userName && !accountLabels[openid]) {
+                    setAccountLabels((prev) => ({ ...prev, [openid]: data.userName }));
+                }
+                appendLog(
+                    `校验通过：${data.userName || maskOpenId(openid)}（${data.latencyMs}ms · ${data.signStatusName || '已登录'}）`,
+                    'success',
+                );
+            }
+            else {
+                appendLog(`校验失败（${maskOpenId(openid)}）：${data.error || 'OpenID 无效'}`, 'error');
+            }
+        }
+        catch (error) {
+            appendLog(`校验请求失败：${error instanceof Error ? error.message : String(error)}`, 'error');
+        }
+        finally {
+            setVerifyingIds((prev) => ({ ...prev, [openid]: false }));
+        }
+    }
+
+    async function handleVerifyAll() {
+        for (const id of openidList) {
+            await handleVerifyAccount(id);
+        }
+    }
+
+    function addScheduleDate() {
+        if (!scheduleDateInput) return;
         setSchedule((current) => ({
             ...current,
             dates: Array.from(new Set([...current.dates, scheduleDateInput])).sort(),
@@ -406,111 +591,274 @@ export default function App() {
     async function handleSaveSchedule() {
         setIsSavingSchedule(true);
         setInlineError('');
+        setInlineSuccess('');
+
+        if (isDemo) {
+            window.setTimeout(() => {
+                setIsSavingSchedule(false);
+                setScheduleMeta((prev) => ({ ...prev, runtimeActive: schedule.enabled, durable: schedule.enabled }));
+                setInlineSuccess(schedule.enabled ? '演示模式：系统级定时任务已更新。' : '演示模式：定时任务已关闭。');
+                appendLog(schedule.enabled ? `已保存系统定时任务（每日 ${schedule.time}）。` : '已关闭定时任务。', 'success');
+            }, 350);
+            return;
+        }
 
         try {
             const response = await fetch('/api/schedule', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(schedule),
             });
             const data = await response.json();
-
-            if (!response.ok) {
-                throw new Error(data.error ?? '保存定时配置失败');
-            }
-
+            if (!response.ok) throw new Error(data.error ?? '保存定时任务失败。');
             setSchedule(data.config ?? initialSchedule);
             setScheduleMeta({
                 runtimeActive: data.runtimeActive ?? false,
+                durable: data.durable ?? false,
                 driver: data.driver ?? 'node-cron',
                 cronPattern: data.cronPattern ?? '',
                 timezone: data.timezone ?? 'Asia/Shanghai',
                 lastTriggeredAt: data.lastTriggeredAt ?? null,
+                taskName: data.taskName ?? null,
+                location: data.location ?? null,
+                runtimeError: data.runtimeError ?? null,
             });
-            setLogs((current) => [
-                createLog(
-                    data.config?.enabled
-                        ? `定时任务已更新，下次执行时间：${formatDateTimeVerbose(data.config?.nextRunAt)}`
-                        : '定时任务已关闭。',
-                    'success',
-                ),
-                ...current,
-            ]);
+            appendLog(
+                data.config?.enabled
+                    ? `定时任务已保存，下次运行：${formatDateTimeVerbose(data.config?.nextRunAt)}`
+                    : '定时任务已关闭。',
+                'success',
+            );
         }
         catch (error) {
-            setInlineError(error instanceof Error ? error.message : '保存定时配置失败');
+            setInlineError(error instanceof Error ? error.message : '保存定时任务失败。');
         }
         finally {
             setIsSavingSchedule(false);
         }
     }
 
-    function handleCapture() {
-        setCaptureSummary(initialCaptureSummary);
-        setCaptureStatus('正在启动 OpenID 捕获服务。');
+    function handleCapture(modeOverride) {
+        const mode = modeOverride ?? (captureMode === 'lan' ? 'lan' : 'pc');
+        setCaptureSummary({ ...initialCaptureSummary, mode, engine: captureEngine });
+        setCaptureTelemetry({ bypassedConnections: 0, targetConnections: 0, targetRequests: 0, remainingSec: mode === 'lan' ? 240 : 120 });
+        setCaptureStage('cert');
+        setCaptureStatus('正在准备本地单域名自签名证书...');
         setIsCapturing(true);
         setInlineError('');
-        setLogs((current) => [
-            createLog('正在启动 OpenID 捕获服务。'),
-            ...current,
-        ]);
+        appendLog(`启动 OpenID 捕获（模式：${mode === 'lan' ? 'iPhone 局域网扫码' : '本机单域名零依赖'}）。`);
 
-        const source = new EventSource('/api/openid/capture/stream');
+        if (isDemo) {
+            const timers = [];
+            timers.push(window.setTimeout(() => {
+                setCaptureStage('proxy');
+                setCaptureStatus('本地根证书已受信任，正在启用 127.0.0.1:8866 精准代理并保存系统代理快照...');
+                appendLog('已识别活跃网卡 Wi-Fi 并同步启用 HTTP/HTTPS 单域名代理。');
+            }, 700));
+            timers.push(window.setTimeout(() => {
+                setCaptureStage('ready');
+                setCaptureStatus('监听中：请删除并重开微信「中南林业科技大学学生工作部」小程序点击登录。');
+                setCaptureTelemetry({ bypassedConnections: 14, targetConnections: 0, targetRequests: 0, remainingSec: 118 });
+            }, 1450));
+            timers.push(window.setTimeout(() => {
+                setCaptureTelemetry({ bypassedConnections: 31, targetConnections: 1, targetRequests: 2, remainingSec: 116 });
+                setCaptureStage('matched');
+                setCaptureStatus('已命中 simp.csuft.edu.cn/api/.../getOpenidByJsCode，正在提取 OpenID...');
+                appendLog('命中目标接口 getOpenidByJsCode，其它 31 个非目标连接均已透明透传。');
+            }, 2600));
+            timers.push(window.setTimeout(() => {
+                const newId = 'oDemo7vKm4pQr9sTu2wXy6zAbCd3';
+                setCaptureStage('done');
+                setCaptureStatus('捕获成功！已自动保存账号并还原系统代理。');
+                setCaptureTelemetry({ bypassedConnections: 37, targetConnections: 1, targetRequests: 3, remainingSec: 115 });
+                setCaptureSummary({
+                    startedAt: new Date(Date.now() - 3600).toISOString(),
+                    completedAt: new Date().toISOString(),
+                    mode,
+                    engine: 'builtin',
+                    openid: newId,
+                    saved: true,
+                    cancelled: false,
+                    matchedUrl: 'https://simp.csuft.edu.cn/api/flySource-base/openApi/getOpenidByJsCode?jsCode=***',
+                    bypassedConnections: 37,
+                    error: null,
+                });
+                setOpenidList((cur) => Array.from(new Set([...cur, newId])));
+                setSavedOpenidList((cur) => Array.from(new Set([...cur, newId])));
+                setAccountLabels((prev) => ({ ...prev, [newId]: '刚捕获 · 新账号' }));
+                setIsCapturing(false);
+                appendLog(`已自动捕获并保存 OpenID（${maskOpenId(newId)}），系统代理已完整复原。`, 'success');
+            }, 3700));
+            demoTimersRef.current.push(...timers);
+            return;
+        }
+
+        const qs = new URLSearchParams({ mode, engine: captureEngine });
+        const source = new EventSource(`/api/openid/capture/stream?${qs.toString()}`);
+        captureSourceRef.current = source;
 
         source.addEventListener('status', (event) => {
             const payload = JSON.parse(event.data);
             setCaptureStatus(payload.message);
-            setLogs((current) => [createLog(payload.message), ...current]);
+            if (payload.stage) setCaptureStage(payload.stage);
+            appendLog(payload.message);
+        });
+
+        source.addEventListener('lan_info', (event) => {
+            setLanInfo(JSON.parse(event.data));
+        });
+
+        source.addEventListener('telemetry', (event) => {
+            setCaptureTelemetry(JSON.parse(event.data));
         });
 
         source.addEventListener('found', (event) => {
             const payload = JSON.parse(event.data);
-            let totalAccounts = 1;
-            setOpenidList((current) => {
-                const next = Array.from(new Set([...current, payload.openid]));
-                totalAccounts = next.length;
-                return next;
-            });
-            setSavedOpenidList((current) => Array.from(new Set([...current, payload.openid])));
-            setCaptureStatus('OpenID 已捕获并保存。');
-            setLogs((current) => [
-                createLog(`已捕获 OpenID：${payload.openid}，当前共 ${totalAccounts} 个账号。`, 'success'),
-                ...current,
-            ]);
+            setOpenidList((cur) => Array.from(new Set([...cur, payload.openid])));
+            setSavedOpenidList((cur) => Array.from(new Set([...cur, payload.openid])));
+            setCaptureStage('done');
+            setCaptureStatus(`已捕获并自动保存 OpenID（${payload.masked}），正在复原系统代理。`);
+            appendLog(`捕获成功：${payload.masked}（透明放行其他连接 ${payload.bypassedConnections ?? 0} 次）。`, 'success');
+            handleVerifyAccount(payload.openid);
         });
 
         source.addEventListener('error', (event) => {
+            if (!event.data) return;
             const payload = JSON.parse(event.data);
             setCaptureStatus(payload.message);
-            setCaptureSummary((current) => ({
-                ...current,
-                error: payload.message,
-            }));
-            setLogs((current) => [createLog(payload.message, 'error'), ...current]);
+            setCaptureStage(payload.cancelled ? 'idle' : 'error');
+            setCaptureSummary((cur) => ({ ...cur, error: payload.message, cancelled: Boolean(payload.cancelled) }));
+            appendLog(payload.message, payload.cancelled ? 'warning' : 'error');
         });
 
         source.addEventListener('summary', (event) => {
             const payload = JSON.parse(event.data);
             setCaptureSummary(payload);
-            setCaptureStatus(payload.error ?? (payload.openid ? 'OpenID 捕获完成。' : '捕获已结束。'));
             setIsCapturing(false);
-            refreshDebuggerStatus();
-            setLogs((current) => [
-                createLog(
-                    payload.error ?? (payload.openid ? 'OpenID 已保存。' : 'OpenID 捕获结束。'),
-                    payload.error ? 'error' : 'success',
-                ),
-                ...current,
-            ]);
+            if (payload.openid) {
+                setCaptureStage('done');
+                setCaptureStatus('捕获完成，OpenID 已保存且系统代理已自动还原。');
+                setConfigMeta((prev) => ({ ...prev, certTrusted: true, certExists: true, proxyBackupPending: false }));
+            }
+            else if (payload.cancelled) {
+                setCaptureStage('idle');
+            }
+            else if (payload.error) {
+                setCaptureStage('error');
+            }
             source.close();
+            captureSourceRef.current = null;
         });
 
         source.onerror = () => {
             source.close();
+            captureSourceRef.current = null;
             setIsCapturing(false);
         };
+    }
+
+    async function handleCancelCapture() {
+        for (const id of demoTimersRef.current) window.clearTimeout(id);
+        demoTimersRef.current = [];
+
+        if (isDemo) {
+            setIsCapturing(false);
+            setCaptureStage('idle');
+            setCaptureStatus('已取消捕获并还原系统代理。');
+            appendLog('已手动取消捕获，系统代理已恢复直连。', 'warning');
+            return;
+        }
+
+        try {
+            const res = await fetch('/api/capture/cancel', { method: 'POST' });
+            const data = await res.json();
+            captureSourceRef.current?.close();
+            captureSourceRef.current = null;
+            setIsCapturing(false);
+            setCaptureStage('idle');
+            setCaptureStatus(data.message || '已取消捕获并恢复系统代理。');
+            setConfigMeta((prev) => ({ ...prev, proxyBackupPending: false }));
+            appendLog(data.message || '已取消捕获并恢复系统代理。', 'warning');
+        }
+        catch (error) {
+            appendLog(`取消失败：${error instanceof Error ? error.message : String(error)}`, 'error');
+        }
+    }
+
+    async function handleRestoreProxy() {
+        if (isDemo) {
+            setConfigMeta((prev) => ({ ...prev, proxyBackupPending: false }));
+            setInlineSuccess('演示模式：系统代理状态正常（直连）。');
+            appendLog('已检查并确认系统代理处于正常直连状态。', 'success');
+            return;
+        }
+        try {
+            const res = await fetch('/api/capture/restore-proxy', { method: 'POST' });
+            const data = await res.json();
+            setConfigMeta((prev) => ({ ...prev, proxyBackupPending: false, startupProxyHealedNotice: null }));
+            setInlineSuccess(data.detail || '系统代理检查完成。');
+            appendLog(data.detail || '系统代理已恢复。', 'success');
+        }
+        catch (error) {
+            setInlineError(error instanceof Error ? error.message : '恢复系统代理失败。');
+        }
+    }
+
+    async function handleUninstallCert() {
+        if (isDemo) {
+            setConfigMeta((prev) => ({ ...prev, certTrusted: false, certExists: false }));
+            setInlineSuccess('演示模式：已模拟从系统信任库卸载本地根证书。');
+            appendLog('已一键卸载本地自签名根 CA 证书。', 'warning');
+            return;
+        }
+        try {
+            const res = await fetch('/api/capture/cert', { method: 'DELETE' });
+            const data = await res.json();
+            setConfigMeta((prev) => ({ ...prev, certTrusted: false, certExists: false }));
+            setInlineSuccess(data.detail || '已卸载本地根证书。');
+            appendLog(data.detail || '已卸载本地根证书。', 'warning');
+        }
+        catch (error) {
+            setInlineError(error instanceof Error ? error.message : '卸载根证书失败。');
+        }
+    }
+
+    async function handleParseText(rawText) {
+        const res = await fetch('/api/capture/parse', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rawText }),
+        });
+        const data = await res.json();
+        return data.candidates ?? [];
+    }
+
+    async function handleImportCandidates(ids) {
+        const merged = Array.from(new Set([...openidList, ...ids]));
+        setOpenidList(merged);
+        if (!isDemo) {
+            const res = await fetch('/api/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ openids: merged, labels: accountLabels }),
+            });
+            if (res.ok) applyConfigPayload(await res.json());
+        }
+        else {
+            setSavedOpenidList(merged);
+        }
+        setInlineSuccess(`已成功导入 ${ids.length} 个 OpenID。`);
+        appendLog(`智能提取并导入 ${ids.length} 个 OpenID。`, 'success');
+    }
+
+    async function handleReadLogFile(relPath) {
+        if (isDemo) {
+            return buildDemoLogContent(relPath);
+        }
+        const res = await fetch(`/api/logs/file?rel=${encodeURIComponent(relPath)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '读取日志失败');
+        return data.content;
     }
 
     function handleRun() {
@@ -522,122 +870,135 @@ export default function App() {
 
         setOpenidList(normalizedList);
         setInlineError('');
+        setInlineSuccess('');
         setIsRunning(true);
-        setSummary(initialSummary);
-        setLogs([
-            createLog(`签到任务已启动：${normalizedList.length} 个账号。`),
-        ]);
+        setSummary({ ...initialSummary, startedAt: new Date().toISOString() });
+        setLogs([createLog(`开始打卡，共 ${normalizedList.length} 个账号。`)]);
+
+        if (isDemo) {
+            const timers = [];
+            timers.push(window.setTimeout(() => {
+                appendLog('正在登录账号：oDem••••••••cDe1...');
+                setSummary((cur) => ({
+                    ...cur,
+                    loginSuccess: true,
+                    account: { userName: '林同学', schoolName: '中南林业科技大学', accountNo: '2024****0108' },
+                }));
+                appendLog('登录成功：林同学（2024****0108）', 'success');
+            }, 650));
+            timers.push(window.setTimeout(() => {
+                setSummary((cur) => ({
+                    ...cur,
+                    withinTimeWindow: true,
+                    task: { taskName: '2026春季晚归平安打卡', signStartTime: '20:30:00', signEndTime: '23:00:00' },
+                    signStatus: '已签到',
+                }));
+                appendLog('任务时段 20:30:00 ~ 23:00:00，宿舍围栏距离校验 12.6m 通过。');
+            }, 1400));
+            timers.push(window.setTimeout(() => {
+                setSummary((cur) => ({
+                    ...cur,
+                    signedSuccess: true,
+                    completedAt: new Date().toISOString(),
+                }));
+                setIsRunning(false);
+                appendLog('全部账号平安打卡提交成功！服务端已确认状态。', 'success');
+            }, 2200));
+            demoTimersRef.current.push(...timers);
+            return;
+        }
 
         const source = new EventSource(`/api/sign-in/stream?openid=${encodeURIComponent(normalizedList.join(','))}`);
-
-        const addLog = (message, tone = 'neutral') => {
-            setLogs((current) => [createLog(message, tone), ...current]);
-        };
-
         source.addEventListener('start', (event) => {
             const payload = JSON.parse(event.data);
-            addLog(`开始处理 OpenID：${payload.openid}`);
-            setSummary((current) => ({
-                ...current,
-                startedAt: payload.at,
-            }));
+            appendLog(`正在处理账号：${payload.openid}`);
+            setSummary((cur) => ({ ...cur, startedAt: payload.at }));
         });
-
         source.addEventListener('wait', (event) => {
             const payload = JSON.parse(event.data);
-            addLog(`账号间隔：${(payload.durationMs / 1000).toFixed(1)} 秒。`);
+            appendLog(`风控间隔等待 ${(payload.durationMs / 1000).toFixed(1)} 秒...`);
         });
-
         source.addEventListener('log', (event) => {
-            const payload = JSON.parse(event.data);
-            addLog(payload.message);
+            appendLog(JSON.parse(event.data).message);
         });
-
         source.addEventListener('signInResult', (event) => {
             const payload = JSON.parse(event.data);
-            addLog(`登录成功：${payload.userName} / ${payload.accountNo}`, 'success');
-            setSummary((current) => ({
-                ...current,
-                loginSuccess: true,
-                account: payload,
-            }));
+            appendLog(`登录成功：${payload.userName}（${payload.accountNo}）`, 'success');
+            setSummary((cur) => ({ ...cur, loginSuccess: true, account: payload }));
         });
-
         source.addEventListener('taskDetail', (event) => {
             const payload = JSON.parse(event.data);
-            addLog(`签到窗口：${payload.signStartTime} - ${payload.signEndTime}`);
-            setSummary((current) => ({
-                ...current,
-                withinTimeWindow: true,
-                task: payload,
-            }));
+            appendLog(`打卡时段：${payload.signStartTime} 至 ${payload.signEndTime}`);
+            setSummary((cur) => ({ ...cur, withinTimeWindow: true, task: payload }));
         });
-
         source.addEventListener('signTimeInvalid', (event) => {
             const payload = JSON.parse(event.data);
-            addLog(payload.message, 'warning');
-            setSummary((current) => ({
-                ...current,
-                withinTimeWindow: false,
-                error: payload.message,
-            }));
+            appendLog(payload.message, 'warning');
+            setSummary((cur) => ({ ...cur, withinTimeWindow: false, error: payload.message }));
         });
-
         source.addEventListener('recordStatus', (event) => {
             const payload = JSON.parse(event.data);
-            addLog(`当前签到状态：${payload.signStatusName}`);
-            setSummary((current) => ({
-                ...current,
-                signStatus: payload.signStatusName,
-                alreadySigned: payload.signStatus === 0,
-            }));
+            appendLog(`当前打卡状态：${payload.signStatusName}`);
+            setSummary((cur) => ({ ...cur, signStatus: payload.signStatusName, alreadySigned: payload.signStatus === 0 }));
         });
-
         source.addEventListener('signRecordResponse', (event) => {
             const payload = JSON.parse(event.data);
-            addLog(payload.signedSuccess ? '签到提交成功。' : '签到提交失败。', payload.signedSuccess ? 'success' : 'warning');
-            setSummary((current) => ({
-                ...current,
-                signedSuccess: payload.signedSuccess,
-            }));
+            appendLog(payload.signedSuccess ? '打卡提交成功。' : '打卡提交失败。', payload.signedSuccess ? 'success' : 'warning');
+            setSummary((cur) => ({ ...cur, signedSuccess: payload.signedSuccess }));
         });
-
         source.addEventListener('error', (event) => {
+            if (!event.data) return;
             const payload = JSON.parse(event.data);
-            addLog(payload.message, 'error');
-            setSummary((current) => ({
-                ...current,
-                error: payload.message,
-            }));
+            appendLog(payload.message, 'error');
+            setSummary((cur) => ({ ...cur, error: payload.message }));
         });
-
         source.addEventListener('summary', (event) => {
             const payload = JSON.parse(event.data);
             setSummary(payload);
             setIsRunning(false);
-            addLog(
-                payload.error ?? (payload.signedSuccess ? '本次签到已完成。' : '任务执行结束。'),
-                payload.error ? 'error' : 'success',
-            );
+            appendLog(payload.error ?? (payload.signedSuccess ? '本次打卡已完成。' : '本次任务已结束。'), payload.error ? 'error' : 'success');
             source.close();
+            refreshLogHistory();
         });
-
         source.onerror = () => {
             source.close();
             setIsRunning(false);
         };
     }
 
+    const driverLabel = scheduleMeta.driver === 'launchd'
+        ? 'macOS launchd'
+        : scheduleMeta.driver === 'schtasks'
+            ? 'Windows 计划任务'
+            : 'Node 进程内调度';
+
     return (
         <main className="app-shell">
+            {isDemo ? (
+                <div className="demo-banner" role="status">
+                    <Sparkles size={15} aria-hidden="true" />
+                    <span>当前为 <strong>交互式脱敏演示模式</strong>（所有账号、热力图与捕获均为合成模拟数据，不读取真实配置）。</span>
+                </div>
+            ) : null}
+
+            {configMeta.startupProxyHealedNotice ? (
+                <div className="inline-feedback tone-warning" role="status" style={{ marginBottom: 12 }}>
+                    <ShieldAlert size={16} />
+                    <span>{configMeta.startupProxyHealedNotice}</span>
+                </div>
+            ) : null}
+
             <header className="app-header">
                 <div className="brand-lockup">
                     <span className="brand-mark" aria-hidden="true">
                         <ShieldCheck size={22} />
                     </span>
                     <div>
-                        <span className="brand-kicker">CSUFT</span>
-                        <h1>平安打卡控制台</h1>
+                        <span className="brand-kicker">CSUFT · ZERO-DEPENDENCY EDITION</span>
+                        <div className="brand-title-row">
+                            <h1>平安打卡控制台</h1>
+                            <span className="version-pill">v{configMeta.version}</span>
+                        </div>
                     </div>
                 </div>
                 <div className="header-meta">
@@ -645,29 +1006,26 @@ export default function App() {
                         <button
                             type="button"
                             className="theme-toggle"
-                            aria-label={appearance.theme === 'dark' ? '切换到白昼模式' : '切换到黑夜模式'}
-                            title={appearance.theme === 'dark' ? '切换到白昼模式' : '切换到黑夜模式'}
+                            aria-label={appearance.theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
+                            title={appearance.theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
                             aria-pressed={appearance.theme === 'dark'}
-                            onClick={() => setAppearance((current) => ({
-                                ...current,
-                                theme: current.theme === 'dark' ? 'light' : 'dark',
-                            }))}
+                            onClick={() => setAppearance((cur) => ({ ...cur, theme: cur.theme === 'dark' ? 'light' : 'dark' }))}
                         >
                             {appearance.theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
                         </button>
                         <span className="appearance-divider" aria-hidden="true" />
                         <Palette size={15} aria-hidden="true" />
-                        <div className="accent-picker" role="group" aria-label="界面颜色">
+                        <div className="accent-picker" role="group" aria-label="主题颜色">
                             {appearanceAccents.map((option) => (
                                 <button
                                     key={option.id}
                                     type="button"
                                     className={`accent-swatch ${appearance.accent === option.id ? 'is-selected' : ''}`}
                                     style={{ '--swatch-color': option.value }}
-                                    aria-label={`使用${option.label}界面颜色`}
-                                    title={`使用${option.label}界面颜色`}
+                                    aria-label={`使用${option.label}主题`}
+                                    title={`使用${option.label}主题`}
                                     aria-pressed={appearance.accent === option.id}
-                                    onClick={() => setAppearance((current) => ({ ...current, accent: option.id }))}
+                                    onClick={() => setAppearance((cur) => ({ ...cur, accent: option.id }))}
                                 >
                                     <span aria-hidden="true" />
                                 </button>
@@ -676,31 +1034,76 @@ export default function App() {
                     </div>
                     <span className={serverReady ? 'service-indicator is-online' : 'service-indicator is-connecting'}>
                         <span className="status-dot" aria-hidden="true" />
-                        {serverReady ? '本地服务已连接' : '正在连接本地服务'}
+                        {serverReady ? '本地服务在线' : '连接中'}
                     </span>
                     <time dateTime={clock.toISOString()}>{formatClock(clock)}</time>
                 </div>
             </header>
 
-            <section className={`run-status tone-${statusTone(summary)}`} aria-live="polite">
-                <div className="run-status-title">
-                    {summary.error ? (
-                        <CircleAlert size={20} />
-                    ) : summary.signedSuccess || summary.alreadySigned ? (
-                        <BadgeCheck size={20} />
-                    ) : isRunning || isCapturing ? (
-                        <LoaderCircle className="spin" size={20} />
-                    ) : (
-                        <ShieldCheck size={20} />
-                    )}
+            <section className="telemetry-strip" aria-label="系统实时状态遥测">
+                <div className={`telemetry-card ${scheduleMeta.runtimeActive ? (scheduleMeta.durable ? 'tone-success' : 'tone-warning') : 'tone-neutral'}`}>
+                    <span className="telemetry-icon"><Activity size={17} /></span>
                     <div>
-                        <span>执行状态</span>
-                        <strong>{headline}</strong>
+                        <small>调度引擎</small>
+                        <strong>{scheduleMeta.runtimeActive ? `${driverLabel} · 运行中` : '定时未启用'}</strong>
                     </div>
                 </div>
-                <div className="run-status-meta">
-                    <span>{openidList.length} 个签到账号</span>
-                    <span>{scheduleMeta.runtimeActive ? `定时任务 ${schedule.time}` : '定时任务未运行'}</span>
+
+                <div className="telemetry-card tone-neutral">
+                    <span className="telemetry-icon"><Clock3 size={17} /></span>
+                    <div>
+                        <small>下次自动打卡</small>
+                        <strong>{schedule.enabled ? formatCountdown(schedule.nextRunAt, clock) : '未开启'}</strong>
+                    </div>
+                </div>
+
+                <div className={`telemetry-card ${validAccountCount > 0 ? 'tone-success' : 'tone-neutral'}`}>
+                    <span className="telemetry-icon"><KeyRound size={17} /></span>
+                    <div>
+                        <small>账号健康度</small>
+                        <strong>
+                            {openidList.length === 0
+                                ? '0 个账号'
+                                : validAccountCount > 0
+                                    ? `${validAccountCount} / ${openidList.length} 已验通`
+                                    : `${openidList.length} 个待检验`}
+                        </strong>
+                    </div>
+                    {openidList.length > 0 ? (
+                        <button
+                            type="button"
+                            className="telemetry-action-btn"
+                            onClick={handleVerifyAll}
+                            disabled={isRunning || isCapturing}
+                            title="只读验证全部账号有效性（不触发实际打卡）"
+                        >
+                            全量探活
+                        </button>
+                    ) : null}
+                </div>
+
+                <div className={`telemetry-card ${isCapturing ? 'tone-warning telemetry-pulse' : configMeta.proxyBackupPending ? 'tone-error' : 'tone-success'}`}>
+                    <span className="telemetry-icon"><Radar size={17} /></span>
+                    <div>
+                        <small>网络代理安全态</small>
+                        <strong>
+                            {isCapturing
+                                ? `精准监听 · 透传 ${captureTelemetry.bypassedConnections}`
+                                : configMeta.proxyBackupPending
+                                    ? '检测到代理快照残留'
+                                    : '系统直连 · 正常'}
+                        </strong>
+                    </div>
+                    {(isCapturing || configMeta.proxyBackupPending) ? (
+                        <button
+                            type="button"
+                            className="telemetry-action-btn"
+                            onClick={isCapturing ? handleCancelCapture : handleRestoreProxy}
+                        >
+                            <RotateCcw size={12} />
+                            <span>恢复代理</span>
+                        </button>
+                    ) : null}
                 </div>
             </section>
 
@@ -708,14 +1111,14 @@ export default function App() {
                 <section className="panel accounts-panel" aria-labelledby="accounts-title">
                     <header className="panel-header">
                         <div>
-                            <h2 id="accounts-title">签到账号</h2>
-                            <p>管理 OpenID 并执行手动签到。</p>
+                            <h2 id="accounts-title">打卡账号与隐私保护</h2>
+                            <p>默认打码展示 OpenID，支持备注标签、只读连通性测试与一键手动打卡。</p>
                         </div>
                         <span className="count-badge">{openidList.length} 个账号</span>
                     </header>
 
                     <div className="field-group">
-                        <label className="field-label" htmlFor="openid-input">OpenID</label>
+                        <label className="field-label" htmlFor="openid-input">快速添加 OpenID</label>
                         <div className="input-action-row">
                             <div className="field-input">
                                 <KeyRound size={18} aria-hidden="true" />
@@ -730,7 +1133,7 @@ export default function App() {
                                             addOpenId();
                                         }
                                     }}
-                                    placeholder="输入 OpenID"
+                                    placeholder="粘贴单个或多个逗号分隔的 OpenID"
                                 />
                             </div>
                             <button
@@ -745,26 +1148,89 @@ export default function App() {
                         </div>
                     </div>
 
-                    <div className="account-list" aria-label="签到账号列表">
-                        {openidList.length > 0 ? openidList.map((item) => (
-                            <div key={item} className="account-row">
-                                <code title={item}>{item}</code>
-                                <button
-                                    type="button"
-                                    className="icon-button danger-button"
-                                    onClick={() => removeOpenId(item)}
-                                    disabled={isSaving || isRunning || isCapturing}
-                                    aria-label={`移除 OpenID ${item}`}
-                                    title="移除账号"
-                                >
-                                    <Trash2 size={16} />
-                                </button>
-                            </div>
-                        )) : (
-                            <div className="empty-state">
-                                <KeyRound size={20} aria-hidden="true" />
-                                <span>暂无签到账号</span>
-                                <a href="#openid-capture">获取 OpenID</a>
+                    <div className="account-list" aria-label="打卡账号列表">
+                        {openidList.length > 0 ? openidList.map((item, idx) => {
+                            const verify = verifyMap[item];
+                            const isVerifying = Boolean(verifyingIds[item]);
+                            const revealed = Boolean(revealedIds[item]);
+                            return (
+                                <div key={item} className="account-card">
+                                    <div className="account-card-top">
+                                        <input
+                                            type="text"
+                                            className="account-label-input"
+                                            value={accountLabels[item] ?? ''}
+                                            onChange={(e) => setAccountLabels((prev) => ({ ...prev, [item]: e.target.value }))}
+                                            placeholder={`账号 ${idx + 1} 备注（如 主号）`}
+                                            aria-label={`账号 ${idx + 1} 备注`}
+                                        />
+                                        {verify ? (
+                                            <span className={`account-verify-pill ${verify.valid ? 'tone-success' : 'tone-error'}`}>
+                                                {verify.valid ? <CheckCircle2 size={13} /> : <CircleAlert size={13} />}
+                                                <span>
+                                                    {verify.valid
+                                                        ? `${verify.userName || '有效'} · ${verify.latencyMs}ms · ${verify.signStatusName || '已就绪'}`
+                                                        : '凭证无效'}
+                                                </span>
+                                            </span>
+                                        ) : null}
+                                    </div>
+                                    <div className="account-openid-row">
+                                        <code title="OpenID 默认脱敏显示，点击右侧眼睛切换明文">
+                                            {revealed ? item : maskOpenId(item)}
+                                        </code>
+                                        <div className="account-card-actions">
+                                            <button
+                                                type="button"
+                                                className="ghost-button"
+                                                onClick={() => handleVerifyAccount(item)}
+                                                disabled={isVerifying || isRunning || isCapturing}
+                                                title="只读检测账号是否有效及今日是否已签（不会提交签到）"
+                                            >
+                                                {isVerifying ? <LoaderCircle className="spin" size={14} /> : <ShieldCheck size={14} />}
+                                                <span>{isVerifying ? '测试中' : '测试'}</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="icon-button"
+                                                onClick={() => setRevealedIds((prev) => ({ ...prev, [item]: !prev[item] }))}
+                                                aria-label={revealed ? '隐藏 OpenID' : '显示 OpenID'}
+                                                title={revealed ? '隐藏明文' : '显示明文'}
+                                            >
+                                                {revealed ? <EyeOff size={15} /> : <Eye size={15} />}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="icon-button"
+                                                onClick={() => copyToClipboard(item, item)}
+                                                aria-label="复制 OpenID"
+                                                title="复制 OpenID"
+                                            >
+                                                {copiedId === item ? <Check size={15} /> : <Copy size={15} />}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="icon-button danger-button"
+                                                onClick={() => removeOpenId(item)}
+                                                disabled={isSaving || isRunning || isCapturing}
+                                                aria-label="移除账号"
+                                                title="移除账号"
+                                            >
+                                                <Trash2 size={15} />
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        }) : (
+                            <div className="onboarding-card">
+                                <strong>3 步开启全自动平安打卡</strong>
+                                <ol className="onboarding-steps">
+                                    <li>在下方「获取 OpenID」中一键完成零依赖单域名捕获（或粘贴 HAR / 抓包响应）。</li>
+                                    <li>点击账号「测试」确认凭证与今日状态正常，再点击「开始打卡」实测一次。</li>
+                                    <li>开启「系统级定时打卡」（macOS `launchd` / Windows 计划任务），关闭窗口也能每天准时打卡。</li>
+                                </ol>
+                                <a className="primary-button" href="#openid-capture">前往获取 OpenID</a>
                             </div>
                         )}
                     </div>
@@ -776,8 +1242,8 @@ export default function App() {
                             onClick={handleSave}
                             disabled={isSaving || isRunning || isCapturing || runAccountCount === 0}
                         >
-                            <Save size={18} />
-                            <span>{isSaving ? '保存中' : '保存账号'}</span>
+                            <Save size={17} />
+                            <span>{isSaving ? '保存中...' : '保存账号'}</span>
                         </button>
                         <button
                             type="button"
@@ -785,8 +1251,8 @@ export default function App() {
                             onClick={handleRun}
                             disabled={isRunning || isCapturing || runAccountCount === 0}
                         >
-                            {isRunning ? <LoaderCircle className="spin" size={18} /> : <Send size={18} />}
-                            <span>{isRunning ? '正在签到' : `执行签到（${runAccountCount}）`}</span>
+                            {isRunning ? <LoaderCircle className="spin" size={17} /> : <Send size={17} />}
+                            <span>{isRunning ? '正在打卡...' : `立即打卡（${runAccountCount} 个账号）`}</span>
                         </button>
                     </div>
 
@@ -797,195 +1263,156 @@ export default function App() {
                         </div>
                     ) : null}
 
-                    {pendingChanges ? (
-                        <div className="inline-feedback tone-warning" role="status">
-                            <CircleAlert size={16} />
-                            <span>账号配置有未保存的更改。</span>
+                    {inlineSuccess ? (
+                        <div className="inline-feedback tone-success" role="status">
+                            <CheckCircle2 size={16} />
+                            <span>{inlineSuccess}</span>
                         </div>
                     ) : null}
 
-                    <dl className="metadata-grid">
-                        <div>
-                            <dt>任务开始</dt>
-                            <dd>{formatDateTime(summary.startedAt)}</dd>
+                    {pendingChanges ? (
+                        <div className="inline-feedback tone-warning" role="status">
+                            <CircleAlert size={16} />
+                            <span>账号变更尚未保存到 `.env`，请点击「保存账号」。</span>
                         </div>
-                        <div>
-                            <dt>任务结束</dt>
-                            <dd>{formatDateTime(summary.completedAt)}</dd>
-                        </div>
-                        <div>
-                            <dt>签到状态</dt>
-                            <dd>{summary.signStatus ?? '待获取'}</dd>
-                        </div>
-                    </dl>
+                    ) : null}
                 </section>
 
                 <section className="panel result-panel" aria-labelledby="result-title">
                     <header className="panel-header">
                         <div>
-                            <h2 id="result-title">最近结果</h2>
-                            <p>最近一次签到任务的执行信息。</p>
+                            <h2 id="result-title">最近一次手动打卡</h2>
+                            <p>实时跟踪登录态、窗口校验与提交回执。</p>
                         </div>
                         <span className={`panel-status tone-${statusTone(summary)}`}>{headline}</span>
                     </header>
 
                     <div className="result-grid">
                         <div>
-                            <span>登录</span>
-                            <strong>{summary.loginSuccess ? '成功' : '未确认'}</strong>
+                            <span>登录状态</span>
+                            <strong>{summary.loginSuccess ? '登录成功' : '待执行'}</strong>
                         </div>
                         <div>
-                            <span>时间校验</span>
+                            <span>打卡时段</span>
                             <strong>
                                 {summary.withinTimeWindow === null
                                     ? '待校验'
-                                    : summary.withinTimeWindow
-                                        ? '时段内'
-                                        : '时段外'}
+                                    : summary.withinTimeWindow ? '在时段内' : '不在时段内'}
                             </strong>
                         </div>
                         <div>
                             <span>任务名称</span>
-                            <strong>{summary.task?.taskName ?? '待获取'}</strong>
+                            <strong>{summary.task?.taskName ?? '尚未获取'}</strong>
                         </div>
                         <div>
                             <span>执行结果</span>
                             <strong>
                                 {summary.signedSuccess
-                                    ? '签到成功'
+                                    ? '打卡成功'
                                     : summary.alreadySigned
-                                        ? '已签过'
-                                        : summary.error
-                                            ? '执行失败'
-                                            : '待执行'}
+                                        ? '今日已打卡'
+                                        : summary.error ? '打卡失败' : '尚未开始'}
                             </strong>
                         </div>
                     </div>
 
                     <dl className="detail-list">
                         <div className="detail-row">
-                            <UserRound size={18} aria-hidden="true" />
+                            <UserRound size={17} aria-hidden="true" />
                             <div>
-                                <dt>账号信息</dt>
-                                <dd>
-                                    {summary.account
-                                        ? `${summary.account.userName} · ${summary.account.accountNo}`
-                                        : '待获取'}
-                                </dd>
+                                <dt>当前账号</dt>
+                                <dd>{summary.account ? `${summary.account.userName} · ${summary.account.accountNo}` : '尚未获取'}</dd>
                             </div>
                         </div>
                         <div className="detail-row">
-                            <Clock3 size={18} aria-hidden="true" />
+                            <Clock3 size={17} aria-hidden="true" />
                             <div>
-                                <dt>签到窗口</dt>
+                                <dt>签到时段 / 耗时</dt>
                                 <dd>
                                     {summary.task
-                                        ? `${summary.task.signStartTime} - ${summary.task.signEndTime}`
-                                        : '待获取'}
+                                        ? `${summary.task.signStartTime} 至 ${summary.task.signEndTime}（${formatDateTime(summary.completedAt)}）`
+                                        : '尚未获取'}
                                 </dd>
                             </div>
                         </div>
                         <div className="detail-row">
-                            <ShieldCheck size={18} aria-hidden="true" />
+                            <ShieldCheck size={17} aria-hidden="true" />
                             <div>
-                                <dt>异常说明</dt>
+                                <dt>异常信息</dt>
                                 <dd>{summary.error ?? '暂无异常'}</dd>
                             </div>
                         </div>
                     </dl>
                 </section>
 
-                <section className="panel capture-panel" id="openid-capture" aria-labelledby="capture-title">
-                    <header className="panel-header">
-                        <div>
-                            <h2 id="capture-title">OpenID 捕获</h2>
-                            <p>用于首次配置或新增签到账号。</p>
-                        </div>
-                        <span className={`panel-status tone-${captureTone(captureSummary)}`}>
-                            {isCapturing ? '监听中' : captureSummary.openid ? '已捕获' : '未启动'}
-                        </span>
-                    </header>
+                <CaptureSection
+                    platform={configMeta.platform}
+                    proxyPort={configMeta.proxyPort}
+                    targetHost={configMeta.targetHost}
+                    certTrusted={configMeta.certTrusted}
+                    certExists={configMeta.certExists}
+                    lanInfo={lanInfo}
+                    isCapturing={isCapturing}
+                    isRunning={isRunning}
+                    captureMode={captureMode}
+                    onCaptureModeChange={setCaptureMode}
+                    captureEngine={captureEngine}
+                    onCaptureEngineChange={setCaptureEngine}
+                    captureStatus={captureStatus}
+                    captureStage={captureStage}
+                    captureTelemetry={captureTelemetry}
+                    captureSummary={captureSummary}
+                    onStartCapture={handleCapture}
+                    onCancelCapture={handleCancelCapture}
+                    onRestoreProxy={handleRestoreProxy}
+                    onUninstallCert={handleUninstallCert}
+                    onParseText={handleParseText}
+                    onImportCandidates={handleImportCandidates}
+                    isDemo={isDemo}
+                />
 
-                    <div className="capture-layout">
-                        <div className="capture-control">
-                            <div className={`capture-status tone-${captureTone(captureSummary)}`} role="status" aria-live="polite">
-                                <Radar size={20} aria-hidden="true" />
-                                <div>
-                                    <span>捕获状态</span>
-                                    <strong>{captureStatus}</strong>
-                                </div>
-                            </div>
-
-                            <div className="capture-result">
-                                <span>捕获结果</span>
-                                <code>{captureSummary.openid ?? '未捕获'}</code>
-                            </div>
-
-                            <button
-                                type="button"
-                                className="primary-button full-width-button"
-                                onClick={handleCapture}
-                                disabled={isCapturing || isRunning}
-                            >
-                                {isCapturing ? <LoaderCircle className="spin" size={18} /> : <Radar size={18} />}
-                                <span>{isCapturing ? '正在监听登录请求' : captureButtonLabel}</span>
-                            </button>
-                        </div>
-
-                        <ol className="steps-list" aria-label="OpenID 捕获步骤">
-                            <li>点击“启动捕获”，等待状态显示监听中。</li>
-                            <li>在微信打开“中南林业科技大学学生工作部”小程序，进入“我的”并重新登录。</li>
-                            <li>捕获成功后，OpenID 将自动保存并加入签到账号。</li>
-                        </ol>
-                    </div>
-
-                    <dl className="metadata-grid compact-metadata">
-                        <div>
-                            <dt>开始时间</dt>
-                            <dd>{formatDateTime(captureSummary.startedAt)}</dd>
-                        </div>
-                        <div>
-                            <dt>结束时间</dt>
-                            <dd>{formatDateTime(captureSummary.completedAt)}</dd>
-                        </div>
-                        <div>
-                            <dt>保存状态</dt>
-                            <dd>{captureSummary.saved ? '已保存' : '未保存'}</dd>
-                        </div>
-                    </dl>
-
-                    <details className="advanced-details">
-                        <summary>高级信息</summary>
-                        <dl>
-                            <div><dt>捕获方式</dt><dd>mitmproxy</dd></div>
-                            <div><dt>监听地址</dt><dd><code>{debuggerWsUrl || '未配置'}</code></dd></div>
-                            <div><dt>备用调试器</dt><dd>{debuggerStatus.running ? '可用' : '未启用'}</dd></div>
-                        </dl>
-                    </details>
-                </section>
+                <HeatmapSection
+                    history={logHistory}
+                    loading={isLoadingHistory}
+                    onRefresh={refreshLogHistory}
+                    onReadLogFile={handleReadLogFile}
+                />
 
                 <section className="panel schedule-panel" aria-labelledby="schedule-title">
                     <header className="panel-header">
                         <div>
-                            <h2 id="schedule-title">定时签到</h2>
-                            <p>本地服务运行期间有效。</p>
+                            <h2 id="schedule-title">系统级定时打卡</h2>
+                            <p>
+                                {scheduleMeta.runtimeActive
+                                    ? (scheduleMeta.durable
+                                        ? `由 ${driverLabel} 托管，关闭浏览器与终端仍会准时自动打卡。`
+                                        : '当前为应用内调度，请保持本地服务进程运行。')
+                                    : '支持 macOS LaunchAgent 与 Windows 任务计划程序原生托管。'}
+                            </p>
                         </div>
-                        <span className={scheduleMeta.runtimeActive ? 'panel-status tone-success' : 'panel-status tone-neutral'}>
-                            {scheduleMeta.runtimeActive ? '运行中' : '未运行'}
+                        <span className={scheduleMeta.runtimeActive ? (scheduleMeta.durable ? 'panel-status tone-success' : 'panel-status tone-warning') : 'panel-status tone-neutral'}>
+                            {scheduleMeta.runtimeActive ? (scheduleMeta.durable ? '系统原生托管' : '进程内运行') : '未启用'}
                         </span>
                     </header>
 
+                    {scheduleMeta.runtimeError ? (
+                        <div className="inline-feedback tone-error" role="alert">
+                            <CircleAlert size={16} />
+                            <span>{scheduleMeta.runtimeError}</span>
+                        </div>
+                    ) : null}
+
                     <label className="switch-row" htmlFor="schedule-enabled">
                         <span>
-                            <strong>启用定时任务</strong>
-                            <small>{schedule.enabled ? '已开启' : '已关闭'}</small>
+                            <strong>启用自动定时打卡</strong>
+                            <small>{schedule.enabled ? '每日按设定时间自动唤醒执行，已签自动跳过' : '已暂停自动执行'}</small>
                         </span>
                         <span className="switch-control">
                             <input
                                 id="schedule-enabled"
                                 type="checkbox"
                                 checked={schedule.enabled}
-                                onChange={(event) => setSchedule((current) => ({ ...current, enabled: event.target.checked }))}
+                                onChange={(e) => setSchedule((cur) => ({ ...cur, enabled: e.target.checked }))}
                             />
                             <span className="switch-track" aria-hidden="true"><span /></span>
                         </span>
@@ -996,57 +1423,57 @@ export default function App() {
                             type="button"
                             className={schedule.mode === 'daily' ? 'mode-button active' : 'mode-button'}
                             aria-pressed={schedule.mode === 'daily'}
-                            onClick={() => setSchedule((current) => ({ ...current, mode: 'daily' }))}
+                            onClick={() => setSchedule((cur) => ({ ...cur, mode: 'daily' }))}
                         >
-                            <CalendarDays size={17} aria-hidden="true" />
+                            <CalendarDays size={16} aria-hidden="true" />
                             <span>每天</span>
                         </button>
                         <button
                             type="button"
                             className={schedule.mode === 'weekdays' ? 'mode-button active' : 'mode-button'}
                             aria-pressed={schedule.mode === 'weekdays'}
-                            onClick={() => setSchedule((current) => ({ ...current, mode: 'weekdays' }))}
+                            onClick={() => setSchedule((cur) => ({ ...cur, mode: 'weekdays' }))}
                         >
-                            <BadgeCheck size={17} aria-hidden="true" />
+                            <BadgeCheck size={16} aria-hidden="true" />
                             <span>工作日</span>
                         </button>
                         <button
                             type="button"
                             className={schedule.mode === 'dates' ? 'mode-button active' : 'mode-button'}
                             aria-pressed={schedule.mode === 'dates'}
-                            onClick={() => setSchedule((current) => ({ ...current, mode: 'dates' }))}
+                            onClick={() => setSchedule((cur) => ({ ...cur, mode: 'dates' }))}
                         >
-                            <CalendarRange size={17} aria-hidden="true" />
+                            <CalendarRange size={16} aria-hidden="true" />
                             <span>指定日期</span>
                         </button>
                     </div>
 
                     <div className="schedule-form-grid">
                         <label className="field" htmlFor="schedule-time">
-                            <span className="field-label">执行时间</span>
+                            <span className="field-label">执行时间（北京时间）</span>
                             <div className="field-input">
                                 <input
                                     id="schedule-time"
                                     type="time"
                                     value={schedule.time}
-                                    onChange={(event) => setSchedule((current) => ({ ...current, time: event.target.value }))}
+                                    onChange={(e) => setSchedule((cur) => ({ ...cur, time: e.target.value }))}
                                 />
                             </div>
                         </label>
 
                         {schedule.mode === 'dates' ? (
                             <div className="field">
-                                <span className="field-label">指定日期</span>
+                                <span className="field-label">添加指定日期</span>
                                 <div className="date-entry">
                                     <input
                                         id="schedule-date"
-                                        aria-label="选择签到日期"
+                                        aria-label="选择打卡日期"
                                         type="date"
                                         value={scheduleDateInput}
-                                        onChange={(event) => setScheduleDateInput(event.target.value)}
+                                        onChange={(e) => setScheduleDateInput(e.target.value)}
                                     />
                                     <button type="button" className="secondary-button compact-button" onClick={addScheduleDate} disabled={!scheduleDateInput}>
-                                        <Plus size={16} aria-hidden="true" />
+                                        <Plus size={15} aria-hidden="true" />
                                         <span>添加</span>
                                     </button>
                                 </div>
@@ -1059,25 +1486,25 @@ export default function App() {
                             {schedule.dates.length > 0 ? schedule.dates.map((value) => (
                                 <div key={value} className="date-token">
                                     <span>{value}</span>
-                                    <button type="button" className="icon-button" onClick={() => removeScheduleDate(value)} aria-label={`移除日期 ${value}`} title="移除日期">
+                                    <button type="button" className="icon-button" onClick={() => removeScheduleDate(value)} aria-label={`移除日期 ${value}`}>
                                         <Trash2 size={14} />
                                     </button>
                                 </div>
-                            )) : <span className="helper-text">未选择日期。</span>}
+                            )) : <span className="helper-text">尚未选择日期。</span>}
                         </div>
                     ) : null}
 
                     <dl className="metadata-grid">
                         <div>
-                            <dt>下次执行</dt>
+                            <dt>下次运行</dt>
                             <dd>{formatDateTimeVerbose(schedule.nextRunAt)}</dd>
                         </div>
                         <div>
                             <dt>最近触发</dt>
-                            <dd>{formatDateTimeVerbose(scheduleMeta.lastTriggeredAt)}</dd>
+                            <dd>{formatDateTimeVerbose(schedule.lastAttemptAt ?? scheduleMeta.lastTriggeredAt)}</dd>
                         </div>
                         <div>
-                            <dt>时区</dt>
+                            <dt>调度时区</dt>
                             <dd>{scheduleMeta.timezone}</dd>
                         </div>
                     </dl>
@@ -1088,15 +1515,29 @@ export default function App() {
                         onClick={handleSaveSchedule}
                         disabled={isSavingSchedule || isRunning || isCapturing}
                     >
-                        {isSavingSchedule ? <LoaderCircle className="spin" size={18} /> : <CalendarDays size={18} />}
-                        <span>{isSavingSchedule ? '保存中' : '保存定时任务'}</span>
+                        {isSavingSchedule ? <LoaderCircle className="spin" size={17} /> : <CalendarDays size={17} />}
+                        <span>{isSavingSchedule ? '正在同步系统任务...' : '保存定时任务'}</span>
                     </button>
 
                     <details className="advanced-details">
-                        <summary>高级信息</summary>
+                        <summary>系统任务详情</summary>
                         <dl>
-                            <div><dt>调度器</dt><dd><code>{scheduleMeta.driver}</code></dd></div>
-                            <div><dt>规则</dt><dd><code>{scheduleMeta.cronPattern || '未生成'}</code></dd></div>
+                            <div>
+                                <dt>底层驱动</dt>
+                                <dd><code>{scheduleMeta.driver}</code> {scheduleMeta.durable ? '（系统级持久任务）' : '（应用内兜底）'}</dd>
+                            </div>
+                            {scheduleMeta.taskName ? (
+                                <div>
+                                    <dt>任务标识</dt>
+                                    <dd><code>{scheduleMeta.taskName}</code></dd>
+                                </div>
+                            ) : null}
+                            {scheduleMeta.location ? (
+                                <div>
+                                    <dt>安装路径</dt>
+                                    <dd><code>{scheduleMeta.location}</code></dd>
+                                </div>
+                            ) : null}
                         </dl>
                     </details>
                 </section>
@@ -1104,20 +1545,31 @@ export default function App() {
                 <section className="panel logs-panel" aria-labelledby="logs-title">
                     <header className="panel-header">
                         <div>
-                            <h2 id="logs-title">运行日志</h2>
-                            <p>按时间倒序显示。</p>
+                            <h2 id="logs-title">实时操作流</h2>
+                            <p>最新动态置顶显示。</p>
                         </div>
-                        <span className="count-badge">{logs.length} 条</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span className="count-badge">{logs.length} 条</span>
+                            <button
+                                type="button"
+                                className="icon-button"
+                                onClick={() => setLogs([createLog('日志流已清空。')])}
+                                title="清空实时日志"
+                                aria-label="清空实时日志"
+                            >
+                                <Terminal size={15} />
+                            </button>
+                        </div>
                     </header>
 
                     <div className="log-list" role="log" aria-live="polite" aria-relevant="additions">
-                    {logs.map((log) => (
-                        <div key={log.id} className={`log-row tone-${log.tone}`}>
-                            <time>{log.time}</time>
-                            <span className="log-marker" aria-hidden="true" />
-                            <p>{log.message}</p>
-                        </div>
-                    ))}
+                        {logs.map((log) => (
+                            <div key={log.id} className={`log-row tone-${log.tone}`}>
+                                <time>{log.time}</time>
+                                <span className="log-marker" aria-hidden="true" />
+                                <p>{log.message}</p>
+                            </div>
+                        ))}
                     </div>
                 </section>
             </div>

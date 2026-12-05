@@ -1,289 +1,211 @@
-# 中南林业科技大学平安打卡（CSUFT 平安签到 / 平安打卡）
+<div align="center">
 
-面向中南林业科技大学（CSUFT）的本地签到工具，基于 TypeScript 开发。通过 OpenID 完成签到，并提供本地 Web 控制台。
+# 中南林业科技大学 · 平安打卡控制台 (v2.0.0)
+
+**本地运行 · 零 Python 依赖 · 单域名精准捕获 · 系统级原生定时托管的 CSUFT 平安打卡 / 平安签到 / 晚打卡工具**
+
+[![Release](https://img.shields.io/github/v/release/HeWhenJay/csuft-pingan-daka?style=flat-square&color=0f766e)](https://github.com/HeWhenJay/csuft-pingan-daka/releases/latest)
+[![Node](https://img.shields.io/badge/Node.js-%E2%89%A520.19%20%7C%2022%20LTS-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2563eb?style=flat-square)](#快速开始)
+[![Tests](https://img.shields.io/badge/Tests-17%20passed-147a4a?style=flat-square)](#工程质量与自动化测试)
+[![License](https://img.shields.io/badge/License-MIT-63717b?style=flat-square)](./LICENSE)
+
+[快速开始（免安装）](#快速开始) · [三合一 OpenID 获取](#三合一-openid-获取方案) · [控制台核心能力](#控制台核心能力) · [隐私与安全设计](#隐私与安全设计) · [常见问题](#常见问题)
+
+</div>
 
 **常用检索词：** 中南林业科技大学 平安打卡、中南林业科技大学 平安签到、中南林业科技大学 晚打卡、中南林业科技大学平安打卡、CSUFT 平安打卡。
 
-> **项目来源：** 本项目最初 Fork 自 [186526/csuft-unsafe-dorm](https://github.com/186526/csuft-unsafe-dorm)，并在 [HeWhenJay/csuft-unsafe-dorm](https://github.com/HeWhenJay/csuft-unsafe-dorm) 中继续开发。当前版本作为独立仓库发布。项目保留原始作者信息、MIT 许可证和 Git 提交历史。
+> **项目来源：** 本项目最初 Fork 自 [186526/csuft-unsafe-dorm](https://github.com/186526/csuft-unsafe-dorm)，并在 [HeWhenJay/csuft-pingan-daka](https://github.com/HeWhenJay/csuft-pingan-daka) 中持续独立迭代，签名机制分析参考 [Feather-P/ahut-dorm-sign](https://github.com/Feather-P/ahut-dorm-sign/blob/master/docs/%E8%AF%B7%E6%B1%82%E7%AD%BE%E5%90%8D%E6%9C%BA%E5%88%B6%E5%88%86%E6%9E%90.md)。项目完整保留原始作者信息与 MIT 许可证。
 
-## 功能
+---
 
-- **多账号签到**：使用单个或多个 OpenID 执行签到。
-- **本地控制台**：在网页端管理账号、手动执行签到并查看结果。
-- **主题切换**：支持深色与浅色模式，并保存本机界面偏好。
-- **OpenID 捕获**：在 Windows 上捕获 OpenID。
-- **定时签到**：按每天、工作日或指定日期定时执行。
-- **失败重试**：签到失败后在后续时间重新执行。
-- **避免重复签到**：同一天成功后跳过重复签到。
-- **运行日志**：保存运行日志和定时任务日志。
+## 实机演示与界面预览
 
-## 使用前准备
+![CSUFT 平安打卡控制台 v2.0 实机演示](./docs/demo-console.gif)
 
-### 基本环境
+- 🎬 **高清无损录屏**：点击查看 [docs/demo-console.mp4](./docs/demo-console.mp4)
+- 👀 **安全体验模式**：启动控制台后访问 `http://127.0.0.1:3001/?demo=1` 即可进入**脱敏演示预览模式**——该模式完全使用合成模拟数据，不读取本地 `.env` 与真实日志，方便新用户安全体验或录屏分享。
 
-| 项目 | 要求 |
-| --- | --- |
-| 操作系统 | 已有 OpenID 时支持 Windows、macOS 和 Linux。OpenID 捕获仅支持 Windows。 |
-| Node.js | 使用 Node.js `20.19.x` 或 `22.12+`，推荐 Node.js 24 LTS。 |
-| npm | 使用 Node.js 自带的 npm，建议 npm 10 或 11。 |
-| JavaScript 依赖 | 在仓库根目录运行 `npm install`（不要使用 `--omit=dev`）。 |
-| 浏览器 | 使用现代版 Edge、Chrome 或 Firefox 访问本地控制台。 |
-| 网络 | 安装依赖和执行签到时需要网络。 |
-| 文件权限 | 确保仓库目录可写。程序需要在此目录保存 `.env`、`.codex-tools/`、配置文件和日志。 |
+<details>
+<summary><strong>点击展开 4 张新版脱敏实机截图（控制台总览 / 捕获与 90 天热力图 / iPhone 扫码 / 深色模式与定时任务）</strong></summary>
 
-### OpenID 捕获环境
+| 控制台总览与脱敏账号卡 | 本机零依赖单域名捕获与 90 天热力图 |
+| :---: | :---: |
+| ![控制台总览与脱敏账号卡](./docs/ui-overview.png) | ![本机零依赖单域名捕获与 90 天热力图](./docs/ui-openid-capture.png) |
+| **iPhone / iPad 局域网扫码抓包** | **深色模式与系统级定时任务** |
+| ![iPhone / iPad 局域网扫码抓包](./docs/ui-lan-qr.png) | ![深色模式与系统级定时任务](./docs/ui-schedule.png) |
 
-OpenID 捕获需要以下环境：
+</details>
 
-- **Windows PowerShell**。
-- **系统权限**：当前用户的系统代理和证书库权限。
-- **电脑版微信**。
-- **微信小程序**：微信中的“中南林业科技大学学生工作部”小程序。
-- **Python / mitmproxy**：PATH 中的 `mitmdump`，或可用的标准 CPython 3.12+。找不到时，程序会将 mitmproxy 安装到 `.codex-tools/mitmproxy/venv`。
-- **Git**：仅在启用 WMPFDebugger 备用方案时需要。
+---
 
-### 本地端口
-
-| 端口 | 用途 |
-| --- | --- |
-| `3001` | 后端 API 和本地控制台。 |
-| `4173` | Vite 开发服务器。`npm run dev` 会使用此端口。 |
-| `8866` | mitmproxy 本地代理。用于捕获 OpenID。 |
-| `62000` | WMPFDebugger WebSocket。仅备用捕获方案使用。 |
-
-启动前，请确认所需端口没有被其他程序占用。
-
-### 捕获安全说明
-
-首次捕获 OpenID 时，程序会执行以下操作：
-
-1. 将 mitmproxy CA 证书安装到当前用户的根证书库。
-2. 将当前用户的系统代理临时设置为 `127.0.0.1:8866`。
-3. 捕获结束后，程序会恢复原代理设置。
+## 隐私与安全设计
 
 > [!IMPORTANT]
-> 请只在你信任的 Windows 设备上执行捕获。捕获过程中不要关闭控制台或终端窗口。
+> **三项零妥协的本地安全底线**
+>
+> 1. **100% 纯本地运行**：主 Web 控制台与 API 仅监听本机回环地址 `127.0.0.1:3001`，所有账号凭据、OpenID 与签到记录均保存在本地目录，绝不向任何第三方服务器上报个人数据。
+> 2. **纯 Node.js 单域名精准 MITM 代理（零 Python 依赖）**：内置抓包代理**仅对 `simp.csuft.edu.cn` 进行 TLS 解密**。微信聊天、微信支付、浏览器访问等所有其它 HTTPS 连接均走纯 TCP `CONNECT` 透明透传（不解密、不记录），控制台实时显示透明放行次数。
+> 3. **三道系统代理崩溃自愈保险**：
+>    - **抓取前快照**：修改系统代理前自动备份原网络代理配置至 `.runtime/proxy-backup.json`；
+>    - **退出同步还原**：监听 `SIGINT` / `SIGTERM` / `SIGHUP` / `exit` 信号，捕获完成、取消或异常退出时同步还原系统代理；
+>    - **启动自检修复**：即使遭遇极端断电或强杀进程，下次启动时会自动检测残留快照并自动修复网络代理。
+>    - 控制台内同时内置一键「**紧急恢复系统代理**」与一键「**卸载本地根证书**」按钮，随时可彻底清理环境。
+
+---
 
 ## 快速开始
 
-### 1. 安装依赖
+### 方式 A：小白推荐 · 预构建包开箱即用（免 `npm install`）
 
-在项目根目录运行：
+只需电脑已安装 [Node.js 20.19+ 或 22 LTS](https://nodejs.org/)，无需配置开发环境或等待依赖编译：
+
+1. 前往 [**GitHub Releases**](https://github.com/HeWhenJay/csuft-pingan-daka/releases/latest) 下载预构建压缩包：
+   - **Windows / 通用**：`csuft-pingan-daka-v2.0.0-prebuilt.zip`
+   - **macOS / Linux**：`csuft-pingan-daka-v2.0.0-prebuilt.tar.gz`
+   - 同步提供 `SHA256SUMS.txt` 供完整性校验。
+2. 解压至普通目录（如 `D:\csuft-pingan-daka` 或 `~/Projects/平安打卡`，macOS 请避免放在受隐私保护的 `Desktop` / `Documents` / `Downloads` 目录）：
+   - **Windows**：直接双击 **`一键启动.bat`**
+   - **macOS**：首次运行前在解压目录终端执行一次解除未签名隔离属性，随后双击 **`一键启动.command`**：
+     ```bash
+     xattr -dr com.apple.quarantine .
+     ```
+3. 脚本将自动启动本地服务并在默认浏览器打开 **`http://127.0.0.1:3001/`**。
+
+### 方式 B：开发者源码运行
 
 ```bash
+git clone https://github.com/HeWhenJay/csuft-pingan-daka.git
+cd csuft-pingan-daka
 npm install
 ```
 
-安装过程会同时安装 `web/` 目录的前端依赖。
+- **开发模式（前后端热更新）**：
+  ```bash
+  npm run dev
+  ```
+- **生产构建与运行**：
+  ```bash
+  npm run build && npm run build:web && npm start
+  ```
 
-### 2. 配置 OpenID
+---
 
-在项目根目录创建 `.env` 文件：
+## 三合一 OpenID 获取方案
 
-```env
-openid=你的openid
-```
+v2.0.0 彻底移除了对 Python / `mitmproxy` 虚拟环境的强依赖，内置三种互补的 OpenID 提取路径：
 
-配置多个账号时，用英文逗号分隔：
+| 获取模式 | 适用人群与场景 | 原理与特点 | 权限 / 证书要求 |
+| :--- | :--- | :--- | :--- |
+| **模式 1：本机零依赖精准捕获（推荐）** | Windows / macOS 且已装桌面微信 | 自动识别活跃网卡（Wi-Fi / 以太网），同步配置 HTTP/HTTPS 代理，仅解密 `simp.csuft.edu.cn`，支持秒级取消与崩溃自愈 | 需临时信任本地根证书（支持控制台一键卸载） |
+| **模式 2：iPhone / iPad 局域网扫码抓包** | 无 PC 微信用户、Linux 用户、习惯手机操作 | 内置纯 TypeScript 二维码与 `.mobileconfig` 一键下发，手机扫码安装证书并配置 Wi-Fi 代理即可捕获 | 需 iOS 信任临时描述文件（用完即删） |
+| **模式 3：文本 / HAR / cURL 智能提取** | 已有抓包工具或受限网络环境（全平台通用） | 拖拽 `.har` 或粘贴 JSON / cURL / URL 响应自动解析 OpenID，兼容 Reqable / Stream / Proxyman / Charles / Fiddler | **零系统权限、零证书安装** |
 
-```env
-openid=openid_1,openid_2
-```
+### 关键操作与避坑提示
 
-没有 OpenID 时，先启动本地控制台，再使用“OpenID 捕获”功能。
+- **全平台共性坑（小程序缓存）**：`getOpenidByJsCode` 仅在小程序重新登录时触发。开始捕获前，请在微信下拉「最近使用」**将“中南林业科技大学学生工作部”小程序删除后重新搜索打开**，进入「我的」点击重新登录。
+- **模式 2（iPhone / iPad）**：
+  - 扫码下载 `.mobileconfig` 时**必须使用系统自带 Safari 浏览器**（微信内置浏览器会拦截描述文件安装）。
+  - 安装描述文件后，请务必前往 **设置 → 通用 → 关于本机 → 证书信任设置**，手动打开该根证书的**完全信任开关**（漏掉此步会报 TLS 握手失败）。
+  - 若校园网开启了 **AP 隔离** 导致手机无法访问电脑局域网 IP，可改用手机开个人热点供电脑连接后再扫码。
+  - **Android 非 Root 设备**因系统策略默认忽略用户级 CA 证书，请直接使用**模式 1（本机捕获）**或**模式 3（Reqable / 抓包粘贴提取）**。
+- **高级备用方案**：如需使用传统方式，可在控制台「安全自愈与高级设置」中切换回 `mitmproxy`，或在 `.env` 中配置 `ENABLE_WMPF_DEBUGGER_FALLBACK=1`（详见 [WMPFDebugger 备用捕获说明](./docs/openid.md)）。
 
-### 3. 启动本地控制台
+---
 
-运行：
+## 控制台核心能力
 
-```bash
-npm run dev
-```
+### 1. 顶部 4 胶囊系统遥测条
+首屏实时汇聚运行关键指标：
+- **调度引擎状态**：实时显示 macOS `launchd` / Windows 任务计划程序 / `node-cron` 托管状态；
+- **下次自动打卡倒计时**：精确至秒的动态倒计时；
+- **账号健康度（一键全量探活）**：汇总多账号校验结果，一键并发探活；
+- **网络代理安全态**：实时监控代理是否处于干净直连态，异常或捕获中一键恢复。
 
-启动成功后，在浏览器打开：
+### 2. 账号隐私保护与只读连通性测试
+- OpenID 在卡片与日志中**默认脱敏遮罩**（如 `oDem••••••••cDe1`），支持一键显隐、一键复制与自定义备注标签（如“主号”、“室友号”）；
+- 内置 **只读连通性测试**（`POST /api/accounts/verify`），验证 OpenID 是否有效并查看今日是否已签，**绝不触发实际打卡提交**；
+- `.env` 保持 `openid=id1,id2` 格式 100% 向后兼容。
 
-```text
-http://127.0.0.1:3001
-```
+### 3. 90 天打卡历史热力图与分级日志归档
+- 扫描本地 `总日志/` 生成类似 GitHub Contributions 的 90 天打卡热力图（成功天数、连续打卡天数、累计执行次数）；
+- 点击任意日期格子或下方最近记录，可直接展开查看**已自动脱敏**的完整执行日志；
+- 自动签到日志按 `总日志/2026年日志/12月日志/第1周日志/年-月-日-时-分-秒+结果.log` 自动归档。
 
-控制台提供以下功能：
+### 4. 系统级原生定时任务（关掉窗口照常运行）
+- **macOS**：自动生成并加载用户级 `launchd` LaunchAgent（标准源文件与日志统一归口在 `automation/launchd/`）；
+- **Windows**：自动注册 Windows 任务计划程序 `CSUFT-Pingan-Daka-Schedule`，启用错过尽快补跑与失败自动重试；
+- **智能去重与补跑**：当日已成功签到自动跳过，失败则支持后续补跑；系统任务安装成功后，**关闭浏览器控制台与终端窗口不会中断定时打卡**。
+- **macOS 常驻网页服务（可选）**：
+  ```bash
+  npm run build && npm run build:web
+  npm run service:install-web   # 注册 com.csuft.pingan-daka.web 常驻服务
+  npm run launchd:check         # 检查 LaunchAgent 路径与加载状态
+  ```
 
-- 保存和管理 OpenID。
-- 手动执行签到。
-- 捕获 OpenID。
-- 配置定时签到。
-- 查看最近结果和运行日志。
+---
 
-![平安打卡控制台总览](./docs/ui-overview.png)
-
-### 4. 捕获 OpenID
-
-按以下步骤操作：
-
-1. 在控制台点击“启动捕获”。
-2. 等待页面显示“监听中”。
-3. 在 Windows 微信中打开“中南林业科技大学学生工作部”小程序。
-4. 进入“我的”并重新登录。
-5. 等待控制台显示捕获结果。
-
-捕获成功后，程序会自动保存 OpenID，并将它加入签到账号。
-
-第一次捕获可能需要安装 mitmproxy。安装时间取决于网络速度。
-
-![OpenID 捕获区域](./docs/ui-openid-capture.png)
-
-下面的示例显示了控制台成功捕获并保存 OpenID 的结果。示例中的账号标识已遮挡。
-
-![真实 OpenID 捕获示例](./docs/ui-openid-capture-live.png)
-
-如果 mitmproxy 无法使用，且需要使用 WMPFDebugger，请在 `.env` 中设置：
-
-```env
-ENABLE_WMPF_DEBUGGER_FALLBACK=1
-```
-
-备用方案说明见 [WMPFDebugger 备用捕获说明](./docs/openid.md)。
-
-### 5. 执行签到
-
-确认账号正确后，在控制台点击“执行签到”。
-
-控制台会显示以下信息：
-
-- 登录结果。
-- 签到时间窗口。
-- 任务名称。
-- 当前签到状态。
-- 运行日志。
-
-也可以使用命令行执行：
-
-```bash
-npm run script
-```
-
-### 6. 配置定时签到
-
-在控制台的“定时签到”区域完成以下操作：
-
-1. 选择“每天”“工作日”或“指定日期”。
-2. 设置执行时间。
-3. 选择“保存定时任务”。
-
-程序会将配置保存到 `.codex-tools/schedule.json`。本地后端使用 `node-cron` 触发任务，时区固定为 `Asia/Shanghai`。
-
-> [!NOTE]
-> 定时任务依赖本地后端进程。运行 `npm run dev` 时任务有效。关闭该进程后，定时任务停止。
-
-程序会跳过以下情况：
-
-- 今天不符合已选的日期规则。
-- 今天已经成功签到。
-
-签到失败的任务可以在后续触发时间再次执行。
-
-![定时签到配置](./docs/ui-schedule.png)
-
-## 常用命令
+## 常用命令与本地端口
 
 | 命令 | 用途 |
-| --- | --- |
-| `npm run dev` | 同时启动后端 API 和 Vite 前端。 |
-| `npm run build` | 编译 TypeScript 后端。 |
-| `npm run build:web` | 构建前端静态文件。 |
-| `npm run script` | 使用 `.env` 中的 OpenID 手动签到。 |
-| `npm run script:schedule-runner` | 执行一次定时签到入口。 |
+| :--- | :--- |
+| `npm start` | 直接启动预编译后的生产版控制台与 API（`http://127.0.0.1:3001/`） |
+| `npm run dev` | 同时启动后端 API（`3001`）与 Vite 前端热更新（`4173`） |
+| `npm run build` / `npm run build:web` | 分别编译 TypeScript 后端（`out/`）与 React 前端（`web/dist/`） |
+| `npm test` | 编译并运行全部 17 个自动化单元测试 |
+| `npm run package:release` | 构建跨平台预构建发布包（`.zip` / `.tar.gz` + `SHA256SUMS.txt`） |
+| `npm run script` | 使用 `.env` 中的 OpenID 命令行手动签到 |
+| `npm run script:schedule-runner` | 执行一次自动定时签到入口 |
+| `npm run service:install-web` | 安装 macOS 常驻网页与 API 服务 |
+| `npm run launchd:check` | 巡检 macOS LaunchAgent 路径与配置规范 |
 
-## 日志
+| 端口 | 绑定地址 | 用途 |
+| :--- | :--- | :--- |
+| `3001` | 仅 `127.0.0.1` | 后端 API 与本地 Web 控制台（绝不对外暴露） |
+| `4173` | 仅 `127.0.0.1` | Vite 开发服务器（仅 `npm run dev` 使用） |
+| `8866` | 本机 `127.0.0.1` / 扫码 `0.0.0.0` | 单域名精准捕获临时代理（捕获结束立即关闭） |
+| `62000` | 仅 `127.0.0.1` | WMPFDebugger WebSocket（仅显式启用备用方案时使用） |
 
-### 计划任务总日志
+---
 
-Windows 计划任务包装脚本会将输出写入：
+## 工程质量与自动化测试
 
-```text
-scheduled-task.log
+项目内置 **17 个基于原生 `node:test` 的自动化单元测试**，覆盖核心安全与调度链路：
+
+- 纯 Node.js X.509 v3 根 CA 与 SAN 叶证书签发、持久化复用、`openssl verify` 与真实 TLS 握手校验；
+- 纯 TS 零依赖 QR Code SVG 编码校验；
+- HAR / JSON / cURL / 纯文本 OpenID 提取与误报过滤；
+- 单域名精准 MITM 代理对非目标域名的纯 TCP 透明透传与 `AbortSignal` 秒级取消测试；
+- 90 天日志热力图聚合、OpenID 自动脱敏与路径穿越防护；
+- macOS `launchd` / Windows 任务计划程序脚本生成、执行锁防重入与上海时区推导。
+
+```bash
+npm test
 ```
 
-此文件可用于确认计划任务是否被系统触发。
-
-### 自动签到结果日志
-
-自动签到结果保存在以下目录：
-
-```text
-总日志/年份日志/月日志/第X周日志/
-```
-
-程序会按日志生成时间自动创建目录。规则如下：
-
-- 年目录：`2026年日志`。
-- 月目录：`6月日志`。
-- 月内 1–7 日：`第1周日志`。
-- 月内 8–14 日：`第2周日志`。
-- 后续日期按相同规则计算。
-
-文件名格式如下：
-
-```text
-年-月-日-时-分-秒+结果.log
-```
-
-其中 `结果` 可以是 `成功`、`失败` 或 `跳过`。
-
-示例目录：
-
-```text
-总日志/2026年日志/6月日志/第2周日志/
-```
-
-OpenID 捕获工具的运行文件保存在：
-
-```text
-.codex-tools/
-```
+---
 
 ## 常见问题
 
-### 没有可用的 OpenID
+### 捕获启动后微信一直抓不到 OpenID？
+1. 确认已在微信「最近使用」中**删除平安打卡小程序**后再重新搜索打开，并进入「我的」点击重新登录；
+2. 检查系统网络是否开了全局 VPN / 代理软件抢占系统代理（抓包期间可先暂停其它代理工具）；
+3. 若本机微信受限，直接切换到「**iPhone 扫码抓包**」或「**文本 / HAR 智能提取**」。
 
-检查 `.env` 中是否存在 `openid`。也可以在控制台使用“OpenID 捕获”。
+### 异常关闭导致电脑无法上网怎么办？
+正常情况下，退出进程或重新启动本项目时会自动通过 `.runtime/proxy-backup.json` 恢复系统代理；也可以在控制台顶部遥测条或「安全自愈与高级设置」中点击「**紧急恢复系统代理**」，或手动在系统网络设置中关闭 `127.0.0.1:8866` 代理。
 
-### OpenID 捕获失败
-
-按以下顺序检查：
-
-1. 确认设备使用 Windows。
-2. 确认电脑版微信正在运行。
-3. 确认已打开目标小程序。
-4. 确认已进入“我的”并重新登录。
-5. 查看控制台中的捕获状态和错误信息。
-
-如果 mitmproxy 安装失败，请检查 Python、网络和当前用户的文件权限。需要时再启用 WMPFDebugger 备用方案。
-
-### 定时签到没有执行
-
-按以下顺序检查：
-
-1. 确认 `npm run dev` 仍在运行。
-2. 确认定时任务已启用。
-3. 确认当前日期符合任务规则。
-4. 确认今天没有成功签到记录。
-5. 检查 `scheduled-task.log` 和 `总日志/` 中的日志。
-
-### 签到失败
-
-检查 OpenID、网络连接和当前签到时间窗口。然后查看控制台结果和日志中的错误信息。
-
-## 相关文档
-
+### 相关文档
+- [详细项目说明与使用指南](./docs/项目说明与使用指南.md)
 - [命令行脚本与外部定时任务](./docs/running.md)
 - [WMPFDebugger 备用捕获说明](./docs/openid.md)
-- [请求签名机制分析](https://github.com/Feather-P/ahut-dorm-sign/blob/master/docs/%E8%AF%B7%E6%B1%82%E7%AD%BE%E5%90%8D%E6%9C%BA%E5%88%B6%E5%88%86%E6%9E%90.md)
+- [macOS LaunchAgent 规范](./automation/launchd/README.md)
+
+---
 
 ## 使用与许可
 
-本仓库仅供学习和研究使用。请遵守适用的法律和学校规定。
+本仓库仅供个人学习与研究交流使用，请遵守适用法律法规及学校相关规定，使用者需自行承担使用本项目的一切后果与责任。
 
-使用者需要自行承担使用本项目的后果和责任。
-
-项目使用 [MIT License](./LICENSE)。
+项目基于 [MIT License](./LICENSE) 开源。

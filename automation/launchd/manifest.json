@@ -1,0 +1,20 @@
+{
+  "namespace": "com.csuft.pingan-daka",
+  "systemDirectory": "~/Library/LaunchAgents",
+  "jobs": {
+    "com.csuft.pingan-daka.schedule": {
+      "description": "每日自动打卡调度任务",
+      "canonicalFile": "jobs/com.csuft.pingan-daka.schedule.plist",
+      "stdout": "logs/com.csuft.pingan-daka.schedule.out.log",
+      "stderr": "logs/com.csuft.pingan-daka.schedule.err.log",
+      "owner": "src/native-scheduler.ts"
+    },
+    "com.csuft.pingan-daka.web": {
+      "description": "平安打卡网页与 API 常驻服务",
+      "canonicalFile": "jobs/com.csuft.pingan-daka.web.plist",
+      "stdout": "logs/com.csuft.pingan-daka.web.out.log",
+      "stderr": "logs/com.csuft.pingan-daka.web.err.log",
+      "owner": "scripts/install-web-service.mjs"
+    }
+  }
+}
