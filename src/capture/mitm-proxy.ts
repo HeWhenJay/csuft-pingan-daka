@@ -5,6 +5,9 @@ import tls from 'node:tls';
 import zlib from 'node:zlib';
 import type { CertBundle } from './cert-asn1.js';
 import { buildIosMobileConfig } from './cert-asn1.js';
+import type { UpstreamProxyEndpoint } from './sys-proxy.js';
+
+export type { UpstreamProxyEndpoint };
 
 export const TARGET_SIGN_HOST = 'simp.csuft.edu.cn';
 export const TARGET_OPENID_PATH_KEYWORD = 'getOpenidByJsCode';
@@ -30,11 +33,302 @@ export type MitmProxyOptions = {
     ca: CertBundle;
     leaf: CertBundle;
     lanHost?: string;
+    upstreamProxy?: UpstreamProxyEndpoint | null;
+    upstreamHandshakeTimeoutMs?: number;
     timeoutMs: number;
     signal?: AbortSignal;
     onStatus?: (message: string, stage: string) => void;
     onTelemetry?: (telemetry: MitmCaptureTelemetry) => void;
 };
+
+function parseIpv6ToBuffer(rawIp: string): Buffer | null {
+    const zoneIdx = rawIp.indexOf('%');
+    const ip = (zoneIdx >= 0 ? rawIp.slice(0, zoneIdx) : rawIp).toLowerCase();
+    const halves = ip.split('::');
+    if (halves.length > 2) return null;
+
+    const parseSide = (side: string): number[] | null => {
+        if (!side) return [];
+        const parts = side.split(':');
+        const out: number[] = [];
+        for (let i = 0; i < parts.length; i++) {
+            const part = parts[i];
+            if (i === parts.length - 1 && part.includes('.')) {
+                const octets = part.split('.').map(Number);
+                if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+                    return null;
+                }
+                out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+            }
+            else {
+                if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+                out.push(parseInt(part, 16));
+            }
+        }
+        return out;
+    };
+
+    const left = parseSide(halves[0]);
+    if (!left) return null;
+    let groups: number[];
+    if (halves.length === 2) {
+        const right = parseSide(halves[1]);
+        if (!right) return null;
+        const missing = 8 - (left.length + right.length);
+        if (missing < 1) return null;
+        groups = [...left, ...new Array<number>(missing).fill(0), ...right];
+    }
+    else {
+        if (left.length !== 8) return null;
+        groups = left;
+    }
+
+    const buf = Buffer.allocUnsafe(16);
+    for (let i = 0; i < 8; i++) {
+        buf.writeUInt16BE(groups[i], i * 2);
+    }
+    return buf;
+}
+
+function encodeSocks5ConnectRequest(host: string, port: number): Buffer | null {
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+        return null;
+    }
+    const portBuf = Buffer.allocUnsafe(2);
+    portBuf.writeUInt16BE(port, 0);
+
+    if (net.isIPv4(host)) {
+        const octets = host.split('.').map((part) => Number(part));
+        if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+            return null;
+        }
+        return Buffer.concat([
+            Buffer.from([0x05, 0x01, 0x00, 0x01]),
+            Buffer.from(octets),
+            portBuf,
+        ]);
+    }
+
+    if (net.isIPv6(host)) {
+        const ipv6Bytes = parseIpv6ToBuffer(host);
+        if (ipv6Bytes) {
+            return Buffer.concat([
+                Buffer.from([0x05, 0x01, 0x00, 0x04]),
+                ipv6Bytes,
+                portBuf,
+            ]);
+        }
+    }
+
+    const domainBuf = Buffer.from(host, 'utf8');
+    if (domainBuf.length === 0 || domainBuf.length > 255) {
+        return null;
+    }
+    return Buffer.concat([
+        Buffer.from([0x05, 0x01, 0x00, 0x03, domainBuf.length]),
+        domainBuf,
+        portBuf,
+    ]);
+}
+
+function connectViaUpstreamProxy(params: {
+    clientSocket: net.Socket;
+    head: Buffer;
+    host: string;
+    port: number;
+    upstreamCfg: UpstreamProxyEndpoint;
+    handshakeTimeoutMs: number;
+    trackSocket: (socket: net.Socket) => void;
+    isSettled: () => boolean;
+}): void {
+    const { clientSocket, head, host, port, upstreamCfg, handshakeTimeoutMs, trackSocket, isSettled } = params;
+    const protocol = upstreamCfg.protocol ?? 'http';
+    const socksConnectReq = protocol === 'socks5' ? encodeSocks5ConnectRequest(host, port) : null;
+
+    if (protocol === 'socks5' && !socksConnectReq) {
+        if (!clientSocket.destroyed && clientSocket.writable) {
+            clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n', () => {
+                if (!clientSocket.destroyed) clientSocket.destroy();
+            });
+        }
+        else if (!clientSocket.destroyed) {
+            clientSocket.destroy();
+        }
+        return;
+    }
+
+    let established = false;
+    let handshakeFinished = false;
+    let httpHeaderBuf = Buffer.alloc(0);
+    let socksBuf = Buffer.alloc(0);
+    let socksStage: 'greeting' | 'connect' = 'greeting';
+    let handshakeTimer: NodeJS.Timeout | null = null;
+
+    const tunnel = net.connect(upstreamCfg.port, upstreamCfg.host);
+    trackSocket(tunnel);
+
+    const clearHandshakeResources = () => {
+        if (handshakeTimer) {
+            clearTimeout(handshakeTimer);
+            handshakeTimer = null;
+        }
+        tunnel.off('data', onTunnelData);
+        tunnel.off('close', onHandshakeTunnelClose);
+        clientSocket.off('close', onHandshakeClientClose);
+    };
+
+    const failHandshake = (send502: boolean) => {
+        if (handshakeFinished) return;
+        handshakeFinished = true;
+        clearHandshakeResources();
+        if (send502 && !isSettled() && !clientSocket.destroyed && clientSocket.writable) {
+            const destroyTimer = setTimeout(() => {
+                if (!clientSocket.destroyed) clientSocket.destroy();
+            }, 100);
+            destroyTimer.unref();
+            clientSocket.once('close', () => clearTimeout(destroyTimer));
+            clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n', () => {
+                if (!clientSocket.destroyed) clientSocket.destroy();
+            });
+        }
+        else if (!clientSocket.destroyed) {
+            clientSocket.destroy();
+        }
+        if (!tunnel.destroyed) {
+            tunnel.destroy();
+        }
+    };
+
+    const establishTunnel = (leftover: Buffer) => {
+        if (handshakeFinished) return;
+        handshakeFinished = true;
+        established = true;
+        clearHandshakeResources();
+        if (isSettled() || clientSocket.destroyed || !clientSocket.writable) {
+            if (!tunnel.destroyed) tunnel.destroy();
+            if (!clientSocket.destroyed) clientSocket.destroy();
+            return;
+        }
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (leftover.length > 0) clientSocket.write(leftover);
+        if (head.length > 0) tunnel.write(head);
+        tunnel.pipe(clientSocket);
+        clientSocket.pipe(tunnel);
+    };
+
+    const onTunnelData = (chunk: Buffer) => {
+        if (handshakeFinished) return;
+
+        if (protocol === 'socks5') {
+            socksBuf = Buffer.concat([socksBuf, chunk]);
+            if (socksBuf.length > 1024) {
+                failHandshake(true);
+                return;
+            }
+            if (socksStage === 'greeting') {
+                if (socksBuf.length < 2) return;
+                if (socksBuf[0] !== 0x05 || socksBuf[1] !== 0x00) {
+                    failHandshake(true);
+                    return;
+                }
+                socksBuf = socksBuf.subarray(2);
+                socksStage = 'connect';
+                tunnel.write(socksConnectReq!);
+                if (socksBuf.length === 0) return;
+            }
+            if (socksStage === 'connect') {
+                if (socksBuf.length < 4) return;
+                if (socksBuf[0] !== 0x05 || socksBuf[1] !== 0x00) {
+                    failHandshake(true);
+                    return;
+                }
+                const atyp = socksBuf[3];
+                let expectedLen = -1;
+                if (atyp === 0x01) {
+                    expectedLen = 10;
+                }
+                else if (atyp === 0x04) {
+                    expectedLen = 22;
+                }
+                else if (atyp === 0x03) {
+                    if (socksBuf.length < 5) return;
+                    expectedLen = 4 + 1 + socksBuf[4] + 2;
+                }
+                else {
+                    failHandshake(true);
+                    return;
+                }
+                if (socksBuf.length < expectedLen) return;
+                const leftover = socksBuf.subarray(expectedLen);
+                establishTunnel(leftover);
+            }
+            return;
+        }
+
+        httpHeaderBuf = Buffer.concat([httpHeaderBuf, chunk]);
+        const markerIdx = httpHeaderBuf.indexOf('\r\n\r\n');
+        if (markerIdx === -1) {
+            if (httpHeaderBuf.length > 16384) {
+                failHandshake(true);
+            }
+            return;
+        }
+        const statusLine = httpHeaderBuf.subarray(0, markerIdx).toString('latin1').split('\r\n')[0] ?? '';
+        if (!/^HTTP\/\S+\s+200\b/i.test(statusLine)) {
+            failHandshake(true);
+            return;
+        }
+        establishTunnel(httpHeaderBuf.subarray(markerIdx + 4));
+    };
+
+    const onHandshakeTunnelClose = () => {
+        if (!established) {
+            failHandshake(true);
+        }
+    };
+
+    const onHandshakeClientClose = () => {
+        if (!established) {
+            failHandshake(false);
+        }
+    };
+
+    handshakeTimer = setTimeout(() => {
+        if (!established) {
+            failHandshake(true);
+        }
+    }, handshakeTimeoutMs);
+
+    tunnel.on('data', onTunnelData);
+    tunnel.on('close', onHandshakeTunnelClose);
+    clientSocket.on('close', onHandshakeClientClose);
+    tunnel.on('error', () => {
+        if (!established) {
+            failHandshake(true);
+        }
+        else if (!clientSocket.destroyed) {
+            clientSocket.destroy();
+        }
+    });
+    clientSocket.on('error', () => {
+        if (!established) {
+            failHandshake(false);
+        }
+        else if (!tunnel.destroyed) {
+            tunnel.destroy();
+        }
+    });
+
+    tunnel.once('connect', () => {
+        if (handshakeFinished) return;
+        if (protocol === 'socks5') {
+            tunnel.write(Buffer.from([0x05, 0x01, 0x00]));
+        }
+        else {
+            tunnel.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\nProxy-Connection: keep-alive\r\n\r\n`);
+        }
+    });
+}
 
 function decodeBody(raw: Buffer, contentEncoding: string | undefined): Buffer {
     const enc = (contentEncoding ?? '').toLowerCase();
@@ -344,10 +638,34 @@ export async function runSingleDomainMitmCapture(options: MitmProxyOptions): Pro
             const host = (lastColon > 0 ? authority.slice(0, lastColon) : authority).replace(/^\[|\]$/g, '').toLowerCase();
             const port = lastColon > 0 ? (Number(authority.slice(lastColon + 1)) || 443) : 443;
 
-            // 非目标域名：100% 纯 TCP 透明透传，绝不解密！
+            // 非目标域名：100% 纯 TCP 透明透传（若原系统存在上游代理如 Clash/v2rayN，自动链式透传避免断网），绝不解密！
             if (host !== targetHost) {
                 stats.bypassedConnections++;
+                const upstreamCfg = options.upstreamProxy;
+                if (upstreamCfg) {
+                    const handshakeTimeoutMs = Math.max(
+                        100,
+                        Math.min(options.upstreamHandshakeTimeoutMs ?? 10000, options.timeoutMs),
+                    );
+                    connectViaUpstreamProxy({
+                        clientSocket,
+                        head,
+                        host,
+                        port,
+                        upstreamCfg,
+                        handshakeTimeoutMs,
+                        trackSocket,
+                        isSettled: () => settled,
+                    });
+                    return;
+                }
+
                 const upstream = net.connect(port, host, () => {
+                    clientSocket.off('close', onDirectClientClose);
+                    if (settled || clientSocket.destroyed || !clientSocket.writable) {
+                        upstream.destroy();
+                        return;
+                    }
                     clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
                     if (head.length > 0) {
                         upstream.write(head);
@@ -355,6 +673,10 @@ export async function runSingleDomainMitmCapture(options: MitmProxyOptions): Pro
                     upstream.pipe(clientSocket);
                     clientSocket.pipe(upstream);
                 });
+                const onDirectClientClose = () => {
+                    if (!upstream.destroyed) upstream.destroy();
+                };
+                clientSocket.once('close', onDirectClientClose);
                 trackSocket(upstream);
                 upstream.on('error', () => clientSocket.destroy());
                 clientSocket.on('error', () => upstream.destroy());

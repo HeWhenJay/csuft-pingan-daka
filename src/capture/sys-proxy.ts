@@ -23,6 +23,7 @@ export type MacProxySnapshot = {
     service: string;
     http: MacProxyEndpoint;
     https: MacProxyEndpoint;
+    socks?: MacProxyEndpoint;
     bypassDomains: string[];
 };
 
@@ -213,9 +214,10 @@ async function readMacProxy(): Promise<MacProxySnapshot> {
         throw new Error('未检测到可用的 macOS 网络服务（请检查 Wi-Fi 或以太网连接）。');
     }
 
-    const [httpOut, httpsOut, bypassOut] = await Promise.all([
+    const [httpOut, httpsOut, socksOut, bypassOut] = await Promise.all([
         runExecFile('/usr/sbin/networksetup', ['-getwebproxy', service]),
         runExecFile('/usr/sbin/networksetup', ['-getsecurewebproxy', service]),
+        runExecFile('/usr/sbin/networksetup', ['-getsocksfirewallproxy', service]).catch(() => ''),
         runExecFile('/usr/sbin/networksetup', ['-getproxybypassdomains', service]).catch(() => ''),
     ]);
 
@@ -224,17 +226,21 @@ async function readMacProxy(): Promise<MacProxySnapshot> {
         service,
         http: parseMacProxyOutput(httpOut),
         https: parseMacProxyOutput(httpsOut),
+        socks: parseMacProxyOutput(socksOut),
         bypassDomains: parseMacBypassDomains(bypassOut),
     };
 }
 
 async function applyMacProxy(snapshot: MacProxySnapshot): Promise<void> {
-    const { service, http, https, bypassDomains } = snapshot;
+    const { service, http, https, socks, bypassDomains } = snapshot;
     if (http.enabled && http.server) {
         await runExecFile('/usr/sbin/networksetup', ['-setwebproxy', service, http.server, http.port || '80']);
         await runExecFile('/usr/sbin/networksetup', ['-setwebproxystate', service, 'on']);
     }
     else {
+        if (http.server) {
+            await runExecFile('/usr/sbin/networksetup', ['-setwebproxy', service, http.server, http.port || '80']).catch(() => undefined);
+        }
         await runExecFile('/usr/sbin/networksetup', ['-setwebproxystate', service, 'off']);
     }
 
@@ -243,7 +249,23 @@ async function applyMacProxy(snapshot: MacProxySnapshot): Promise<void> {
         await runExecFile('/usr/sbin/networksetup', ['-setsecurewebproxystate', service, 'on']);
     }
     else {
+        if (https.server) {
+            await runExecFile('/usr/sbin/networksetup', ['-setsecurewebproxy', service, https.server, https.port || '443']).catch(() => undefined);
+        }
         await runExecFile('/usr/sbin/networksetup', ['-setsecurewebproxystate', service, 'off']);
+    }
+
+    if (socks !== undefined) {
+        if (socks.enabled && socks.server) {
+            await runExecFile('/usr/sbin/networksetup', ['-setsocksfirewallproxy', service, socks.server, socks.port || '1080']);
+            await runExecFile('/usr/sbin/networksetup', ['-setsocksfirewallproxystate', service, 'on']);
+        }
+        else {
+            if (socks.server) {
+                await runExecFile('/usr/sbin/networksetup', ['-setsocksfirewallproxy', service, socks.server, socks.port || '1080']).catch(() => undefined);
+            }
+            await runExecFile('/usr/sbin/networksetup', ['-setsocksfirewallproxystate', service, 'off']);
+        }
     }
 
     const bypassArgs = bypassDomains.length > 0 ? bypassDomains : ['Empty'];
@@ -251,12 +273,20 @@ async function applyMacProxy(snapshot: MacProxySnapshot): Promise<void> {
 }
 
 function applyMacProxySync(snapshot: MacProxySnapshot): void {
-    const { service, http, https, bypassDomains } = snapshot;
+    const { service, http, https, socks, bypassDomains } = snapshot;
     if (http.enabled && http.server) {
         runExecFileSyncSafe('/usr/sbin/networksetup', ['-setwebproxy', service, http.server, http.port || '80']);
         runExecFileSyncSafe('/usr/sbin/networksetup', ['-setwebproxystate', service, 'on']);
     }
     else {
+        if (http.server) {
+            try {
+                runExecFileSyncSafe('/usr/sbin/networksetup', ['-setwebproxy', service, http.server, http.port || '80']);
+            }
+            catch {
+                // ignore server/port restore error during emergency shutdown
+            }
+        }
         runExecFileSyncSafe('/usr/sbin/networksetup', ['-setwebproxystate', service, 'off']);
     }
 
@@ -265,7 +295,33 @@ function applyMacProxySync(snapshot: MacProxySnapshot): void {
         runExecFileSyncSafe('/usr/sbin/networksetup', ['-setsecurewebproxystate', service, 'on']);
     }
     else {
+        if (https.server) {
+            try {
+                runExecFileSyncSafe('/usr/sbin/networksetup', ['-setsecurewebproxy', service, https.server, https.port || '443']);
+            }
+            catch {
+                // ignore server/port restore error during emergency shutdown
+            }
+        }
         runExecFileSyncSafe('/usr/sbin/networksetup', ['-setsecurewebproxystate', service, 'off']);
+    }
+
+    if (socks !== undefined) {
+        if (socks.enabled && socks.server) {
+            runExecFileSyncSafe('/usr/sbin/networksetup', ['-setsocksfirewallproxy', service, socks.server, socks.port || '1080']);
+            runExecFileSyncSafe('/usr/sbin/networksetup', ['-setsocksfirewallproxystate', service, 'on']);
+        }
+        else {
+            if (socks.server) {
+                try {
+                    runExecFileSyncSafe('/usr/sbin/networksetup', ['-setsocksfirewallproxy', service, socks.server, socks.port || '1080']);
+                }
+                catch {
+                    // ignore server/port restore error during emergency shutdown
+                }
+            }
+            runExecFileSyncSafe('/usr/sbin/networksetup', ['-setsocksfirewallproxystate', service, 'off']);
+        }
     }
 
     try {
@@ -277,7 +333,82 @@ function applyMacProxySync(snapshot: MacProxySnapshot): void {
     }
 }
 
-export async function enableLocalSystemProxy(projectRoot: string, port: number): Promise<{ service?: string }> {
+export type UpstreamProxyEndpoint = {
+    host: string;
+    port: number;
+    protocol?: 'http' | 'socks5';
+};
+
+function parseSingleUpstreamCandidate(
+    rawCandidate: string,
+    selfPort: number,
+    defaultProtocol: 'http' | 'socks5',
+): UpstreamProxyEndpoint | null {
+    let candidate = rawCandidate.trim();
+    if (!candidate) return null;
+
+    let protocol = defaultProtocol;
+    if (/^socks5?:\/\//i.test(candidate)) {
+        protocol = 'socks5';
+        candidate = candidate.replace(/^socks5?:\/\//i, '');
+    }
+    else if (/^https?:\/\//i.test(candidate)) {
+        protocol = 'http';
+        candidate = candidate.replace(/^https?:\/\//i, '');
+    }
+
+    const lastColon = candidate.lastIndexOf(':');
+    if (lastColon <= 0) return null;
+    const host = candidate.slice(0, lastColon).trim().replace(/^\[|\]$/g, '');
+    const port = Number(candidate.slice(lastColon + 1).trim());
+    if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) return null;
+    if ((host === '127.0.0.1' || host === 'localhost' || host === '::1') && port === selfPort) return null;
+    return { host, port, protocol };
+}
+
+export function parseUpstreamProxyServer(
+    server: string,
+    selfPort: number,
+    defaultProtocol: 'http' | 'socks5' = 'http',
+): UpstreamProxyEndpoint | null {
+    const trimmed = server.trim();
+    if (!trimmed) return null;
+
+    // Windows ProxyServer can be "127.0.0.1:10808" or "http=127.0.0.1:10808;https=127.0.0.1:10808;socks=127.0.0.1:10808"
+    if (trimmed.includes('=')) {
+        const parts = trimmed.split(';').map((p) => p.trim()).filter(Boolean);
+        const ordered: Array<{ value: string; protocol: 'http' | 'socks5' }> = [];
+        for (const prefix of ['https=', 'http='] as const) {
+            const found = parts.find((p) => p.toLowerCase().startsWith(prefix));
+            if (found) {
+                ordered.push({ value: found.slice(prefix.length), protocol: 'http' });
+            }
+        }
+        for (const prefix of ['socks5=', 'socks='] as const) {
+            const found = parts.find((p) => p.toLowerCase().startsWith(prefix));
+            if (found) {
+                ordered.push({ value: found.slice(prefix.length), protocol: 'socks5' });
+            }
+        }
+        for (const part of parts) {
+            if (!/^(https?|socks5?)=/i.test(part)) {
+                ordered.push({ value: part.replace(/^[a-z0-9]+=/i, ''), protocol: defaultProtocol });
+            }
+        }
+        for (const entry of ordered) {
+            const parsed = parseSingleUpstreamCandidate(entry.value, selfPort, entry.protocol);
+            if (parsed) return parsed;
+        }
+        return null;
+    }
+
+    return parseSingleUpstreamCandidate(trimmed, selfPort, defaultProtocol);
+}
+
+export async function enableLocalSystemProxy(
+    projectRoot: string,
+    port: number,
+): Promise<{ service?: string; upstreamProxy?: UpstreamProxyEndpoint | null }> {
     const backupPath = getProxyBackupPath(projectRoot);
     await mkdir(path.dirname(backupPath), { recursive: true });
 
@@ -306,25 +437,41 @@ export async function enableLocalSystemProxy(projectRoot: string, port: number):
 
     if (snapshot.platform === 'win32') {
         const winSnap: WindowsProxySnapshot = snapshot;
+        const upstreamProxy = winSnap.ProxyEnable
+            ? parseUpstreamProxyServer(winSnap.ProxyServer, port)
+            : null;
         await applyWindowsProxy({
             ...winSnap,
             ProxyEnable: 1,
             ProxyServer: `127.0.0.1:${port}`,
             ProxyOverride: mergeWindowsProxyOverride(winSnap.ProxyOverride, ['localhost', '127.0.0.1', '<local>']),
         });
-        return {};
+        return { upstreamProxy };
     }
 
     const macSnap = snapshot as MacProxySnapshot;
+    const upstreamCandidates: Array<UpstreamProxyEndpoint | null> = [
+        macSnap.https.enabled && macSnap.https.server
+            ? parseUpstreamProxyServer(`${macSnap.https.server}:${macSnap.https.port || '443'}`, port, 'http')
+            : null,
+        macSnap.http.enabled && macSnap.http.server
+            ? parseUpstreamProxyServer(`${macSnap.http.server}:${macSnap.http.port || '80'}`, port, 'http')
+            : null,
+        macSnap.socks?.enabled && macSnap.socks.server
+            ? parseUpstreamProxyServer(`${macSnap.socks.server}:${macSnap.socks.port || '1080'}`, port, 'socks5')
+            : null,
+    ];
+    const upstreamEndpoint = upstreamCandidates.find((item): item is UpstreamProxyEndpoint => item !== null) ?? null;
     const mergedBypass = Array.from(new Set([...macSnap.bypassDomains, ...LOCAL_BYPASS_DOMAINS]));
     await applyMacProxy({
         platform: 'darwin',
         service: macSnap.service,
         http: { enabled: true, server: '127.0.0.1', port: String(port) },
         https: { enabled: true, server: '127.0.0.1', port: String(port) },
+        socks: { enabled: false, server: '', port: '' },
         bypassDomains: mergedBypass,
     });
-    return { service: macSnap.service };
+    return { service: macSnap.service, upstreamProxy: upstreamEndpoint };
 }
 
 export async function restoreSystemProxy(projectRoot: string, options: { forceDisableLocalPort?: number } = {}): Promise<{ restored: boolean; detail: string }> {

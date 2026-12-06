@@ -22,19 +22,24 @@
 
 ## 实机演示与界面预览
 
-![CSUFT 平安打卡控制台 v2.0 实机演示](./docs/demo-console.gif)
+![CSUFT 平安打卡控制台 v2.0 实机演示（含实机微信抓包闭环）](./docs/demo-console.gif)
 
-- 🎬 **高清无损录屏**：点击查看 [docs/demo-console.mp4](./docs/demo-console.mp4)
+- 🎬 **高清无损录屏**：点击查看 [docs/demo-console.mp4](./docs/demo-console.mp4)（完整演示新版双栏布局、主题切换、90 天全宽热力图与日志抽屉、iPhone 扫码、文本提取以及**实机微信小程序 OpenID 捕获成功全流程**）
+- 🔒 **实机端到端抓包验证实测图**：已完成 macOS + 桌面微信实机端到端验证（`getOpenidByJsCode` 精准命中、非目标流量自动链式透传上级代理 `21` 次、退出立即还原 HTTP/HTTPS/SOCKS5 系统代理、只读探活 `1096ms` 通过），详见下方实测对比图（已严格打码脱敏）。
 - 👀 **安全体验模式**：启动控制台后访问 `http://127.0.0.1:3001/?demo=1` 即可进入**脱敏演示预览模式**——该模式完全使用合成模拟数据，不读取本地 `.env` 与真实日志，方便新用户安全体验或录屏分享。
 
 <details>
-<summary><strong>点击展开 4 张新版脱敏实机截图（控制台总览 / 捕获与 90 天热力图 / iPhone 扫码 / 深色模式与定时任务）</strong></summary>
+<summary><strong>点击展开 5 张脱敏实测与界面截图（含实机微信捕获对比图 / 总览 / 热力图与日志抽屉 / iPhone 扫码 / 深色定时任务）</strong></summary>
 
-| 控制台总览与脱敏账号卡 | 本机零依赖单域名捕获与 90 天热力图 |
+| 控制台总览与脱敏账号卡 | 本机零依赖捕获与 90 天热力图（含日志抽屉） |
 | :---: | :---: |
-| ![控制台总览与脱敏账号卡](./docs/ui-overview.png) | ![本机零依赖单域名捕获与 90 天热力图](./docs/ui-openid-capture.png) |
-| **iPhone / iPad 局域网扫码抓包** | **深色模式与系统级定时任务** |
-| ![iPhone / iPad 局域网扫码抓包](./docs/ui-lan-qr.png) | ![深色模式与系统级定时任务](./docs/ui-schedule.png) |
+| ![控制台总览与脱敏账号卡](./docs/ui-overview.png) | ![本机零依赖捕获与 90 天热力图](./docs/ui-openid-capture.png) |
+| **iPhone / iPad 局域网扫码抓包** | **深色模式与指定日期系统级定时任务** |
+| ![iPhone / iPad 局域网扫码抓包](./docs/ui-lan-qr.png) | ![深色模式与指定日期系统级定时任务](./docs/ui-schedule.png) |
+
+#### 实机端到端 OpenID 捕获验证（已严格打码脱敏）
+
+![实机端到端 OpenID 捕获验证](./docs/ui-openid-capture-live.png)
 
 </details>
 
@@ -46,10 +51,10 @@
 > **三项零妥协的本地安全底线**
 >
 > 1. **100% 纯本地运行**：主 Web 控制台与 API 仅监听本机回环地址 `127.0.0.1:3001`，所有账号凭据、OpenID 与签到记录均保存在本地目录，绝不向任何第三方服务器上报个人数据。
-> 2. **纯 Node.js 单域名精准 MITM 代理（零 Python 依赖）**：内置抓包代理**仅对 `simp.csuft.edu.cn` 进行 TLS 解密**。微信聊天、微信支付、浏览器访问等所有其它 HTTPS 连接均走纯 TCP `CONNECT` 透明透传（不解密、不记录），控制台实时显示透明放行次数。
+> 2. **纯 Node.js 单域名精准 MITM 代理（零 Python 依赖）**：内置抓包代理**仅对 `simp.csuft.edu.cn` 进行 TLS 解密**。微信聊天、微信支付、浏览器访问等所有其它 HTTPS 连接均走纯 TCP `CONNECT` 透明透传（不解密、不记录）；若抓包前本机已启用 HTTP / HTTPS / SOCKS5 上级代理（如 `127.0.0.1:10808`），会自动记录完整快照并在抓包期间**自动链式透明透传上级代理**，控制台实时显示透明放行次数。
 > 3. **三道系统代理崩溃自愈保险**：
->    - **抓取前快照**：修改系统代理前自动备份原网络代理配置至 `.runtime/proxy-backup.json`；
->    - **退出同步还原**：监听 `SIGINT` / `SIGTERM` / `SIGHUP` / `exit` 信号，捕获完成、取消或异常退出时同步还原系统代理；
+>    - **抓取前快照**：修改系统代理前自动备份原网络代理配置（含 macOS `Wi-Fi` HTTP / HTTPS / SOCKS5 状态）至 `.runtime/proxy-backup.json`；
+>    - **退出同步还原**：监听 `SIGINT` / `SIGTERM` / `SIGHUP` / `exit` 信号，捕获完成、取消或异常退出时同步按快照完整还原系统代理；
 >    - **启动自检修复**：即使遭遇极端断电或强杀进程，下次启动时会自动检测残留快照并自动修复网络代理。
 >    - 控制台内同时内置一键「**紧急恢复系统代理**」与一键「**卸载本地根证书**」按钮，随时可彻底清理环境。
 
@@ -98,7 +103,7 @@ v2.0.0 彻底移除了对 Python / `mitmproxy` 虚拟环境的强依赖，内置
 
 | 获取模式 | 适用人群与场景 | 原理与特点 | 权限 / 证书要求 |
 | :--- | :--- | :--- | :--- |
-| **模式 1：本机零依赖精准捕获（推荐）** | Windows / macOS 且已装桌面微信 | 自动识别活跃网卡（Wi-Fi / 以太网），同步配置 HTTP/HTTPS 代理，仅解密 `simp.csuft.edu.cn`，支持秒级取消与崩溃自愈 | 需临时信任本地根证书（支持控制台一键卸载） |
+| **模式 1：本机零依赖精准捕获（推荐）** | Windows / macOS 且已装桌面微信 | 自动识别活跃网卡（Wi-Fi / 以太网），接管系统代理并自动链式透传原有 HTTP/HTTPS/SOCKS5 上级代理，仅解密 `simp.csuft.edu.cn`，支持秒级取消与退出完整还原 | 需临时信任本地根证书（支持控制台一键卸载） |
 | **模式 2：iPhone / iPad 局域网扫码抓包** | 无 PC 微信用户、Linux 用户、习惯手机操作 | 内置纯 TypeScript 二维码与 `.mobileconfig` 一键下发，手机扫码安装证书并配置 Wi-Fi 代理即可捕获 | 需 iOS 信任临时描述文件（用完即删） |
 | **模式 3：文本 / HAR / cURL 智能提取** | 已有抓包工具或受限网络环境（全平台通用） | 拖拽 `.har` 或粘贴 JSON / cURL / URL 响应自动解析 OpenID，兼容 Reqable / Stream / Proxyman / Charles / Fiddler | **零系统权限、零证书安装** |
 

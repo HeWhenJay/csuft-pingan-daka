@@ -325,16 +325,19 @@ export default function CaptureSection({
           : 'tone-neutral';
 
   const panelStatusText =
-    captureStatus ||
-    (isCapturing
-      ? captureMode === 'lan'
-        ? '局域网监听中'
-        : '本机捕获中'
-      : certTrusted
-        ? '根证书已信任'
-        : certExists
-          ? '根证书待信任'
-          : '待初始化');
+    captureStage === 'error'
+      ? '捕获异常'
+      : isCapturing
+        ? captureMode === 'lan'
+          ? '局域网监听中'
+          : '精准监听中'
+        : captureStage === 'done'
+          ? '捕获成功'
+          : certTrusted
+            ? '零依赖就绪'
+            : certExists
+              ? '待信任证书'
+              : '零依赖就绪';
 
   return (
     <section id="openid-capture" className="panel capture-panel" aria-label="OpenID 获取与捕获">
@@ -344,7 +347,7 @@ export default function CaptureSection({
             <Radar size={18} />
             OpenID 捕获中心
           </h2>
-          <p>支持本机单域名零依赖抓包、iPhone 局域网扫码抓包与 HAR / 文本智能提取</p>
+          <p>支持本机零依赖抓包、iPhone 扫码与 HAR 智能提取</p>
         </div>
         <span className={`panel-status ${panelTone}`}>{panelStatusText}</span>
       </div>
@@ -419,7 +422,7 @@ export default function CaptureSection({
             </div>
           </div>
 
-          <div className="action-row">
+          <div className="action-row action-row--single">
             {isCapturing ? (
               <button
                 type="button"
@@ -505,7 +508,7 @@ export default function CaptureSection({
                 </div>
               </div>
 
-              <div className="action-row">
+              <div className="action-row action-row--balanced">
                 <button
                   type="button"
                   className="secondary-button"
@@ -521,7 +524,7 @@ export default function CaptureSection({
                 </button>
                 <button
                   type="button"
-                  className="ghost-button"
+                  className="ghost-button secondary-outline-btn"
                   disabled={Boolean(maintenanceBusy) || (!certExists && !certTrusted)}
                   onClick={handleSafeUninstallCert}
                 >
@@ -650,7 +653,7 @@ export default function CaptureSection({
             </div>
           </div>
 
-          <div className="action-row">
+          <div className="action-row action-row--single">
             {isCapturing ? (
               <button
                 type="button"
@@ -755,7 +758,7 @@ export default function CaptureSection({
             />
           </div>
 
-          <div className="action-row">
+          <div className="action-row action-row--balanced">
             <button
               type="button"
               className="primary-button"
@@ -768,7 +771,7 @@ export default function CaptureSection({
             {rawText && (
               <button
                 type="button"
-                className="ghost-button"
+                className="secondary-button"
                 disabled={parsing}
                 onClick={() => {
                   setRawText('');
@@ -821,7 +824,7 @@ export default function CaptureSection({
                 })}
               </div>
 
-              <div className="action-row">
+              <div className="action-row action-row--balanced">
                 <button
                   type="button"
                   className="primary-button"

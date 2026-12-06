@@ -545,7 +545,15 @@ async function handleCaptureStream(req: IncomingMessage, res: ServerResponse, ur
                 const proxyInfo = await enableLocalSystemProxy(ROOT, MITM_PROXY_PORT);
                 systemProxyModified = true;
                 if (proxyInfo.service) {
-                    sendStatus(`已自动识别活跃网络服务「${proxyInfo.service}」并同步开启 HTTP / HTTPS 代理。`, 'proxy');
+                    const protoLabel = proxyInfo.upstreamProxy?.protocol === 'socks5' ? 'SOCKS5 ' : '';
+                    const chainHint = proxyInfo.upstreamProxy
+                        ? `，并自动链式透明透传原有上级代理 ${protoLabel}${proxyInfo.upstreamProxy.host}:${proxyInfo.upstreamProxy.port}`
+                        : '';
+                    sendStatus(`已自动识别活跃网络服务「${proxyInfo.service}」并同步开启 HTTP / HTTPS 代理${chainHint}。`, 'proxy');
+                }
+                else if (proxyInfo.upstreamProxy) {
+                    const protoLabel = proxyInfo.upstreamProxy.protocol === 'socks5' ? 'SOCKS5 ' : '';
+                    sendStatus(`已自动链式透明透传原有上级代理 ${protoLabel}${proxyInfo.upstreamProxy.host}:${proxyInfo.upstreamProxy.port}，其它联网不受影响。`, 'proxy');
                 }
 
                 const hit = await runSingleDomainMitmCapture({
@@ -554,6 +562,7 @@ async function handleCaptureStream(req: IncomingMessage, res: ServerResponse, ur
                     targetHost: TARGET_SIGN_HOST,
                     ca: certs.ca,
                     leaf: certs.leaf,
+                    upstreamProxy: proxyInfo.upstreamProxy ?? null,
                     timeoutMs: CAPTURE_TIMEOUT_MS,
                     signal: abortController.signal,
                     onStatus: sendStatus,

@@ -1082,7 +1082,7 @@ export default function App() {
                     ) : null}
                 </div>
 
-                <div className={`telemetry-card ${isCapturing ? 'tone-warning telemetry-pulse' : configMeta.proxyBackupPending ? 'tone-error' : 'tone-success'}`}>
+                <div className={`telemetry-card ${isCapturing ? 'tone-warning is-capturing-pulse' : configMeta.proxyBackupPending ? 'tone-error' : 'tone-success'}`}>
                     <span className="telemetry-icon"><Radar size={17} /></span>
                     <div>
                         <small>网络代理安全态</small>
@@ -1108,6 +1108,7 @@ export default function App() {
             </section>
 
             <div className="console-grid">
+                <div className="console-col console-col-main">
                 <section className="panel accounts-panel" aria-labelledby="accounts-title">
                     <header className="panel-header">
                         <div>
@@ -1278,73 +1279,6 @@ export default function App() {
                     ) : null}
                 </section>
 
-                <section className="panel result-panel" aria-labelledby="result-title">
-                    <header className="panel-header">
-                        <div>
-                            <h2 id="result-title">最近一次手动打卡</h2>
-                            <p>实时跟踪登录态、窗口校验与提交回执。</p>
-                        </div>
-                        <span className={`panel-status tone-${statusTone(summary)}`}>{headline}</span>
-                    </header>
-
-                    <div className="result-grid">
-                        <div>
-                            <span>登录状态</span>
-                            <strong>{summary.loginSuccess ? '登录成功' : '待执行'}</strong>
-                        </div>
-                        <div>
-                            <span>打卡时段</span>
-                            <strong>
-                                {summary.withinTimeWindow === null
-                                    ? '待校验'
-                                    : summary.withinTimeWindow ? '在时段内' : '不在时段内'}
-                            </strong>
-                        </div>
-                        <div>
-                            <span>任务名称</span>
-                            <strong>{summary.task?.taskName ?? '尚未获取'}</strong>
-                        </div>
-                        <div>
-                            <span>执行结果</span>
-                            <strong>
-                                {summary.signedSuccess
-                                    ? '打卡成功'
-                                    : summary.alreadySigned
-                                        ? '今日已打卡'
-                                        : summary.error ? '打卡失败' : '尚未开始'}
-                            </strong>
-                        </div>
-                    </div>
-
-                    <dl className="detail-list">
-                        <div className="detail-row">
-                            <UserRound size={17} aria-hidden="true" />
-                            <div>
-                                <dt>当前账号</dt>
-                                <dd>{summary.account ? `${summary.account.userName} · ${summary.account.accountNo}` : '尚未获取'}</dd>
-                            </div>
-                        </div>
-                        <div className="detail-row">
-                            <Clock3 size={17} aria-hidden="true" />
-                            <div>
-                                <dt>签到时段 / 耗时</dt>
-                                <dd>
-                                    {summary.task
-                                        ? `${summary.task.signStartTime} 至 ${summary.task.signEndTime}（${formatDateTime(summary.completedAt)}）`
-                                        : '尚未获取'}
-                                </dd>
-                            </div>
-                        </div>
-                        <div className="detail-row">
-                            <ShieldCheck size={17} aria-hidden="true" />
-                            <div>
-                                <dt>异常信息</dt>
-                                <dd>{summary.error ?? '暂无异常'}</dd>
-                            </div>
-                        </div>
-                    </dl>
-                </section>
-
                 <CaptureSection
                     platform={configMeta.platform}
                     proxyPort={configMeta.proxyPort}
@@ -1369,13 +1303,6 @@ export default function App() {
                     onParseText={handleParseText}
                     onImportCandidates={handleImportCandidates}
                     isDemo={isDemo}
-                />
-
-                <HeatmapSection
-                    history={logHistory}
-                    loading={isLoadingHistory}
-                    onRefresh={refreshLogHistory}
-                    onReadLogFile={handleReadLogFile}
                 />
 
                 <section className="panel schedule-panel" aria-labelledby="schedule-title">
@@ -1448,7 +1375,7 @@ export default function App() {
                         </button>
                     </div>
 
-                    <div className="schedule-form-grid">
+                    <div className={schedule.mode === 'dates' ? 'schedule-form-grid' : 'schedule-form-grid is-single'}>
                         <label className="field" htmlFor="schedule-time">
                             <span className="field-label">执行时间（北京时间）</span>
                             <div className="field-input">
@@ -1465,13 +1392,15 @@ export default function App() {
                             <div className="field">
                                 <span className="field-label">添加指定日期</span>
                                 <div className="date-entry">
-                                    <input
-                                        id="schedule-date"
-                                        aria-label="选择打卡日期"
-                                        type="date"
-                                        value={scheduleDateInput}
-                                        onChange={(e) => setScheduleDateInput(e.target.value)}
-                                    />
+                                    <div className="field-input schedule-date-field">
+                                        <input
+                                            id="schedule-date"
+                                            aria-label="选择打卡日期"
+                                            type="date"
+                                            value={scheduleDateInput}
+                                            onChange={(e) => setScheduleDateInput(e.target.value)}
+                                        />
+                                    </div>
                                     <button type="button" className="secondary-button compact-button" onClick={addScheduleDate} disabled={!scheduleDateInput}>
                                         <Plus size={15} aria-hidden="true" />
                                         <span>添加</span>
@@ -1521,26 +1450,104 @@ export default function App() {
 
                     <details className="advanced-details">
                         <summary>系统任务详情</summary>
-                        <dl>
-                            <div>
-                                <dt>底层驱动</dt>
-                                <dd><code>{scheduleMeta.driver}</code> {scheduleMeta.durable ? '（系统级持久任务）' : '（应用内兜底）'}</dd>
-                            </div>
-                            {scheduleMeta.taskName ? (
+                        <div className="advanced-body">
+                            <dl>
                                 <div>
-                                    <dt>任务标识</dt>
-                                    <dd><code>{scheduleMeta.taskName}</code></dd>
+                                    <dt>底层驱动</dt>
+                                    <dd><code>{scheduleMeta.driver}</code> {scheduleMeta.durable ? '（系统级持久任务）' : '（应用内兜底）'}</dd>
                                 </div>
-                            ) : null}
-                            {scheduleMeta.location ? (
-                                <div>
-                                    <dt>安装路径</dt>
-                                    <dd><code>{scheduleMeta.location}</code></dd>
-                                </div>
-                            ) : null}
-                        </dl>
+                                {scheduleMeta.taskName ? (
+                                    <div>
+                                        <dt>任务标识</dt>
+                                        <dd><code>{scheduleMeta.taskName}</code></dd>
+                                    </div>
+                                ) : null}
+                                {scheduleMeta.location ? (
+                                    <div>
+                                        <dt>安装路径</dt>
+                                        <dd><code className="break-path">{scheduleMeta.location}</code></dd>
+                                    </div>
+                                ) : null}
+                            </dl>
+                        </div>
                     </details>
                 </section>
+                </div>
+
+                <div className="console-col console-col-side">
+                <section className="panel result-panel" aria-labelledby="result-title">
+                    <header className="panel-header">
+                        <div>
+                            <h2 id="result-title">最近一次手动打卡</h2>
+                            <p>实时跟踪登录态、窗口校验与提交回执。</p>
+                        </div>
+                        <span className={`panel-status tone-${statusTone(summary)}`}>{headline}</span>
+                    </header>
+
+                    <div className="result-grid">
+                        <div>
+                            <span>登录状态</span>
+                            <strong>{summary.loginSuccess ? '登录成功' : '待执行'}</strong>
+                        </div>
+                        <div>
+                            <span>打卡时段</span>
+                            <strong>
+                                {summary.withinTimeWindow === null
+                                    ? '待校验'
+                                    : summary.withinTimeWindow ? '在时段内' : '不在时段内'}
+                            </strong>
+                        </div>
+                        <div>
+                            <span>任务名称</span>
+                            <strong>{summary.task?.taskName ?? '尚未获取'}</strong>
+                        </div>
+                        <div>
+                            <span>执行结果</span>
+                            <strong>
+                                {summary.signedSuccess
+                                    ? '打卡成功'
+                                    : summary.alreadySigned
+                                        ? '今日已打卡'
+                                        : summary.error ? '打卡失败' : '尚未开始'}
+                            </strong>
+                        </div>
+                    </div>
+
+                    <dl className="detail-list">
+                        <div className="detail-row">
+                            <UserRound size={17} aria-hidden="true" />
+                            <div>
+                                <dt>当前账号</dt>
+                                <dd>{summary.account ? `${summary.account.userName} · ${summary.account.accountNo}` : '尚未获取'}</dd>
+                            </div>
+                        </div>
+                        <div className="detail-row">
+                            <Clock3 size={17} aria-hidden="true" />
+                            <div>
+                                <dt>签到时段 / 耗时</dt>
+                                <dd>
+                                    {summary.task
+                                        ? `${summary.task.signStartTime} 至 ${summary.task.signEndTime}（${formatDateTime(summary.completedAt)}）`
+                                        : '尚未获取'}
+                                </dd>
+                            </div>
+                        </div>
+                        <div className="detail-row">
+                            <ShieldCheck size={17} aria-hidden="true" />
+                            <div>
+                                <dt>异常信息</dt>
+                                <dd>{summary.error ?? '暂无异常'}</dd>
+                            </div>
+                        </div>
+                    </dl>
+                </section>
+
+                <HeatmapSection
+                    history={logHistory}
+                    loading={isLoadingHistory}
+                    onRefresh={refreshLogHistory}
+                    onReadLogFile={handleReadLogFile}
+                />
 
                 <section className="panel logs-panel" aria-labelledby="logs-title">
                     <header className="panel-header">
@@ -1572,6 +1579,7 @@ export default function App() {
                         ))}
                     </div>
                 </section>
+                </div>
             </div>
         </main>
     );
