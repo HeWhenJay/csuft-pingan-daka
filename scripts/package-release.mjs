@@ -38,9 +38,17 @@ const copyFiles = [
 
 for (const rel of copyFiles) {
     const src = path.join(projectRoot, rel);
-    if (existsSync(src)) {
-        await cp(src, path.join(stageDir, rel));
+    if (!existsSync(src)) {
+        continue;
     }
+    const dest = path.join(stageDir, rel);
+    if (rel.endsWith('.bat') || rel.endsWith('.cmd')) {
+        // Ensure Windows batch files keep CRLF even when packaged on macOS/Linux.
+        const content = (await readFile(src, 'utf8')).replace(/\r?\n/g, '\r\n');
+        await writeFile(dest, content, 'utf8');
+        continue;
+    }
+    await cp(src, dest);
 }
 await chmod(path.join(stageDir, '一键启动.command'), 0o755).catch(() => undefined);
 
