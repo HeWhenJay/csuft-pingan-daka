@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import tls from 'node:tls';
 import { buildIosMobileConfig, ensureLocalCerts, generateLeafCert, generateRootCA } from '../capture/cert-asn1.js';
+import { decodeCommandOutput } from '../capture/cert-trust.js';
 import { runSingleDomainMitmCapture } from '../capture/mitm-proxy.js';
 import { generateQrSvg } from '../capture/qr-svg.js';
 import { extractOpenIdsFromText } from '../capture/text-extractor.js';
@@ -205,4 +206,18 @@ test('log history aggregates heatmap, redacts OpenIDs, and blocks path traversal
     finally {
         await rm(tmpDir, { recursive: true, force: true });
     }
+});
+
+test('decodeCommandOutput decodes both UTF-8 and Windows GBK certutil output', () => {
+    const utf8Buf = Buffer.from('Root "trusted" OK\n', 'utf8');
+    assert.equal(decodeCommandOutput(utf8Buf), 'Root "trusted" OK');
+
+    // "受信任的根证书颁发机构" in GBK
+    const gbkBytes = Buffer.from([
+        0x52, 0x6f, 0x6f, 0x74, 0x20, 0x22,
+        0xca, 0xdc, 0xd0, 0xc5, 0xc8, 0xce, 0xb5, 0xc4, 0xb8, 0xf9,
+        0xd6, 0xa4, 0xca, 0xe9, 0xb0, 0xe4, 0xb7, 0xa2, 0xbb, 0xfa, 0xb9, 0xb9,
+        0x22,
+    ]);
+    assert.equal(decodeCommandOutput(gbkBytes), 'Root "受信任的根证书颁发机构"');
 });
