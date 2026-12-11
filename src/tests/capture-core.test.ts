@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -208,11 +208,15 @@ test('log history aggregates heatmap, redacts OpenIDs, and blocks path traversal
     }
 });
 
-test('decodeCommandOutput decodes both UTF-8 and Windows GBK certutil output', () => {
+test('decodeCommandOutput decodes UTF-8, Windows GBK/GB18030, strings, and empty values', () => {
+    assert.equal(decodeCommandOutput(undefined), '');
+    assert.equal(decodeCommandOutput(Buffer.alloc(0)), '');
+    assert.equal(decodeCommandOutput('  already text  \r\n'), 'already text');
+
     const utf8Buf = Buffer.from('Root "trusted" OK\n', 'utf8');
     assert.equal(decodeCommandOutput(utf8Buf), 'Root "trusted" OK');
 
-    // "受信任的根证书颁发机构" in GBK
+    // "受信任的根证书颁发机构" in GBK / GB18030
     const gbkBytes = Buffer.from([
         0x52, 0x6f, 0x6f, 0x74, 0x20, 0x22,
         0xca, 0xdc, 0xd0, 0xc5, 0xc8, 0xce, 0xb5, 0xc4, 0xb8, 0xf9,
@@ -220,4 +224,23 @@ test('decodeCommandOutput decodes both UTF-8 and Windows GBK certutil output', (
         0x22,
     ]);
     assert.equal(decodeCommandOutput(gbkBytes), 'Root "受信任的根证书颁发机构"');
+});
+
+test('Windows batch launchers use CRLF and macOS shell launcher uses LF', async () => {
+    const projectRoot = path.resolve(import.meta.dirname, '..', '..');
+    for (const batchFile of ['一键启动.bat', 'run-csuft-unsafe-dorm.cmd']) {
+        const raw = await readFile(path.join(projectRoot, batchFile));
+        const crlfCount = raw.toString('latin1').split('\r\n').length - 1;
+        assert.ok(crlfCount > 0, `${batchFile} must contain CRLF line endings`);
+        for (let i = 0; i < raw.length; i++) {
+            assert.notEqual(
+                raw[i] === 0x0a && (i === 0 || raw[i - 1] !== 0x0d),
+                true,
+                `${batchFile} must not contain bare LF line endings (byte offset ${i})`,
+            );
+        }
+    }
+
+    const macScript = await readFile(path.join(projectRoot, '一键启动.command'));
+    assert.equal(macScript.includes(0x0d), false, '一键启动.command must use LF line endings');
 });

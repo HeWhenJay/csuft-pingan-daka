@@ -1,0 +1,7 @@
+# Windows batch scripts must use CRLF so cmd.exe + chcp 65001 (UTF-8) does not miscalculate line offsets
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# macOS / Linux shell scripts must use LF
+*.command text eol=lf
+*.sh text eol=lf

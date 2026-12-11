@@ -533,7 +533,16 @@ async function handleCaptureStream(req: IncomingMessage, res: ServerResponse, ur
             const certs = await ensureLocalCerts(CERTS_DIR, TARGET_SIGN_HOST);
 
             if (mode === 'pc') {
-                const trustResult = await installRootCa(certs.caPemPath, certs.caCerPath, certs.ca.commonName);
+                const trustResult = await installRootCa(certs.caPemPath, certs.caCerPath, certs.ca.commonName, {
+                    onBeforeInstall: (platform) => {
+                        if (platform === 'win32') {
+                            sendStatus('正在向 Windows 当前用户信任库安装本地根证书，请在弹出的「安全性警告」窗口中点击「是」确认…', 'cert');
+                        }
+                        else if (platform === 'darwin') {
+                            sendStatus('正在向 macOS 登录钥匙串安装本地根证书，如弹出系统密码 / 触控 ID 确认窗口请点击允许…', 'cert');
+                        }
+                    },
+                });
                 sendStatus(
                     trustResult.alreadyTrusted
                         ? '本地根证书已受系统信任，跳过重复安装。'

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { URL } from 'node:url';
 import WebSocket, { type RawData } from 'ws';
+import { decodeCommandOutput } from './cert-trust.js';
 import { enableLocalSystemProxy, restoreSystemProxy } from './sys-proxy.js';
 
 export type LegacyCaptureResult = {
@@ -68,31 +69,68 @@ export async function getDebuggerStatus(options: {
     };
 }
 
+type RunCommandOptions = {
+    windowsHide?: boolean;
+    timeoutMs?: number;
+    timeoutHint?: string;
+};
+
 function runCommand(
     command: string,
     args: string[],
     cwd: string,
     onStatus?: (message: string, stage: string) => void,
+    options?: RunCommandOptions,
 ) {
     return new Promise<void>((resolve, reject) => {
         const child = spawn(command, args, {
             cwd,
-            windowsHide: true,
+            windowsHide: options?.windowsHide ?? true,
             stdio: ['ignore', 'pipe', 'pipe'],
         });
-        let stderr = '';
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
+        let timedOut = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+
+        if (options?.timeoutMs && options.timeoutMs > 0) {
+            timer = setTimeout(() => {
+                timedOut = true;
+                try {
+                    child.kill();
+                }
+                catch {
+                    // ignore kill error
+                }
+            }, options.timeoutMs);
+        }
+
         child.stdout.on('data', (chunk: Buffer) => {
-            const text = chunk.toString().trim();
+            stdoutChunks.push(chunk);
+            const text = decodeCommandOutput(chunk);
             if (text && onStatus) onStatus(text, 'detail');
         });
         child.stderr.on('data', (chunk: Buffer) => {
-            const text = chunk.toString().trim();
-            if (text) stderr += `${text}\n`;
+            stderrChunks.push(chunk);
         });
-        child.on('error', reject);
+        child.on('error', (err) => {
+            if (timer) clearTimeout(timer);
+            reject(err);
+        });
         child.on('close', (code) => {
-            if (code === 0) resolve();
-            else reject(new Error(stderr.trim() || `${command} exited with code ${code ?? -1}`));
+            if (timer) clearTimeout(timer);
+            if (code === 0 && !timedOut) {
+                resolve();
+                return;
+            }
+            const stderrText = decodeCommandOutput(Buffer.concat(stderrChunks));
+            const stdoutText = decodeCommandOutput(Buffer.concat(stdoutChunks));
+            const detail = stderrText || stdoutText || `${command} exited with code ${code ?? -1}`;
+            if (timedOut && options?.timeoutHint) {
+                reject(new Error(`${options.timeoutHint}${detail ? `（输出：${detail}）` : ''}`));
+                return;
+            }
+            reject(new Error(detail));
         });
     });
 }
@@ -104,18 +142,20 @@ function runCommandCaptureOutput(command: string, args: string[], cwd: string) {
             windowsHide: true,
             stdio: ['ignore', 'pipe', 'pipe'],
         });
-        let stdout = '';
-        let stderr = '';
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
         child.stdout.on('data', (chunk: Buffer) => {
-            stdout += chunk.toString();
+            stdoutChunks.push(chunk);
         });
         child.stderr.on('data', (chunk: Buffer) => {
-            stderr += chunk.toString();
+            stderrChunks.push(chunk);
         });
         child.on('error', reject);
         child.on('close', (code) => {
-            if (code === 0) resolve(stdout.trim());
-            else reject(new Error(stderr.trim() || `${command} exited with code ${code ?? -1}`));
+            const stdoutText = decodeCommandOutput(Buffer.concat(stdoutChunks));
+            const stderrText = decodeCommandOutput(Buffer.concat(stderrChunks));
+            if (code === 0) resolve(stdoutText);
+            else reject(new Error(stderrText || stdoutText || `${command} exited with code ${code ?? -1}`));
         });
     });
 }
@@ -283,7 +323,12 @@ export async function captureOpenIdViaLegacyMitmproxy(options: {
             }
         }
         else if (process.platform === 'win32') {
-            await runCommand('certutil.exe', ['-user', '-addstore', 'Root', certPath], options.root);
+            options.onStatus('正在向 Windows 当前用户信任库安装 mitmproxy 根证书，请在弹出的「安全性警告」窗口中点击「是」确认…', 'certificate');
+            await runCommand('certutil.exe', ['-user', '-addstore', 'Root', certPath], options.root, undefined, {
+                windowsHide: false,
+                timeoutMs: 60000,
+                timeoutHint: `安装 mitmproxy 根证书超时：Windows「安全性警告」确认弹窗未被点击或被后台拦截。请先双击 ${certPath} 安装到「当前用户 -> 受信任的根证书颁发机构」，再重新开始捕获`,
+            });
         }
 
         await enableLocalSystemProxy(options.root, options.proxyPort);

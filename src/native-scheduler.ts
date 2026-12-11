@@ -3,6 +3,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { decodeCommandOutput } from './capture/cert-trust.js';
 
 export type NativeSchedulerDriver = 'launchd' | 'schtasks';
 
@@ -99,17 +100,21 @@ async function runCommand(command: string, args: string[], options: CommandOptio
             stdio: ['ignore', 'pipe', 'pipe'],
         });
 
-        let stdout = '';
-        let stderr = '';
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
         child.stdout.on('data', (chunk: Buffer) => {
-            stdout += chunk.toString();
+            stdoutChunks.push(chunk);
         });
         child.stderr.on('data', (chunk: Buffer) => {
-            stderr += chunk.toString();
+            stderrChunks.push(chunk);
         });
         child.once('error', reject);
         child.once('close', (code) => {
-            const result = { stdout, stderr, code: code ?? 1 };
+            const result = {
+                stdout: decodeCommandOutput(Buffer.concat(stdoutChunks)),
+                stderr: decodeCommandOutput(Buffer.concat(stderrChunks)),
+                code: code ?? 1,
+            };
             if (result.code === 0 || options.allowFailure) {
                 resolve(result);
                 return;

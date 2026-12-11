@@ -3,6 +3,7 @@ import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
+import { decodeCommandOutput } from './cert-trust.js';
 
 export type WindowsProxySnapshot = {
     platform: 'win32';
@@ -57,12 +58,14 @@ function escapePowerShell(value: string): string {
 
 function runExecFile(command: string, args: string[], timeoutMs = 15000): Promise<string> {
     return new Promise((resolve, reject) => {
-        execFile(command, args, { windowsHide: true, timeout: timeoutMs }, (error, stdout, stderr) => {
+        execFile(command, args, { windowsHide: true, timeout: timeoutMs, encoding: 'buffer' }, (error, stdout, stderr) => {
+            const stdoutText = decodeCommandOutput(stdout);
+            const stderrText = decodeCommandOutput(stderr);
             if (error) {
-                reject(new Error(stderr?.trim() || error.message));
+                reject(new Error(stderrText || stdoutText || error.message));
                 return;
             }
-            resolve(stdout.trim());
+            resolve(stdoutText);
         });
     });
 }

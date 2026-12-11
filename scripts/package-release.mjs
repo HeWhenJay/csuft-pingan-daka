@@ -36,10 +36,27 @@ const copyFiles = [
     'run-csuft-unsafe-dorm.ps1',
 ];
 
+function normalizeLineEndings(content, eol) {
+    return content.replace(/\r\n|\r|\n/g, eol);
+}
+
 for (const rel of copyFiles) {
     const src = path.join(projectRoot, rel);
-    if (existsSync(src)) {
-        await cp(src, path.join(stageDir, rel));
+    const dest = path.join(stageDir, rel);
+    if (!existsSync(src)) {
+        continue;
+    }
+    if (rel.endsWith('.bat') || rel.endsWith('.cmd')) {
+        // Windows cmd.exe with chcp 65001 miscalculates line offsets on LF batch files
+        const text = await readFile(src, 'utf8');
+        await writeFile(dest, normalizeLineEndings(text, '\r\n'), 'utf8');
+    }
+    else if (rel.endsWith('.command') || rel.endsWith('.sh')) {
+        const text = await readFile(src, 'utf8');
+        await writeFile(dest, normalizeLineEndings(text, '\n'), 'utf8');
+    }
+    else {
+        await cp(src, dest);
     }
 }
 await chmod(path.join(stageDir, '一键启动.command'), 0o755).catch(() => undefined);
@@ -106,6 +123,14 @@ async function auditStage(dir) {
         }
         if (entry.isDirectory()) {
             await auditStage(path.join(dir, entry.name));
+        }
+        else if (entry.name.endsWith('.bat') || entry.name.endsWith('.cmd')) {
+            const raw = await readFile(path.join(dir, entry.name));
+            for (let i = 0; i < raw.length; i++) {
+                if (raw[i] === 0x0a && (i === 0 || raw[i - 1] !== 0x0d)) {
+                    throw new Error(`发布包换行校验失败：Windows 批处理文件 ${entry.name} 包含非 CRLF 换行符`);
+                }
+            }
         }
     }
 }

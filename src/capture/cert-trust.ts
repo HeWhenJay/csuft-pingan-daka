@@ -11,8 +11,8 @@ type ExecFileOptions = {
 };
 
 /**
- * Decode command stdout/stderr buffers, preferring UTF-8 and falling back to GBK
- * for localized Windows tools such as certutil.exe.
+ * Decode command stdout/stderr buffers, preferring strict UTF-8 and falling back
+ * to GB18030/GBK for localized Chinese Windows tools such as certutil.exe and powershell.exe.
  */
 export function decodeCommandOutput(raw: Buffer | string | undefined): string {
     if (!raw) {
@@ -25,12 +25,15 @@ export function decodeCommandOutput(raw: Buffer | string | undefined): string {
         return new TextDecoder('utf-8', { fatal: true }).decode(raw).trim();
     }
     catch {
-        try {
-            return new TextDecoder('gbk').decode(raw).trim();
+        for (const encoding of ['gb18030', 'gbk'] as const) {
+            try {
+                return new TextDecoder(encoding).decode(raw).trim();
+            }
+            catch {
+                // try next encoding fallback
+            }
         }
-        catch {
-            return raw.toString('utf8').trim();
-        }
+        return raw.toString('utf8').trim();
     }
 }
 
@@ -114,13 +117,23 @@ if ($null -ne $existing) { Write-Output 'trusted' }
     return false;
 }
 
-export async function installRootCa(caPemPath: string, caCerPath: string, commonName: string): Promise<{ alreadyTrusted: boolean }> {
+export type InstallRootCaOptions = {
+    onBeforeInstall?: (platform: NodeJS.Platform, certPath: string) => void;
+};
+
+export async function installRootCa(
+    caPemPath: string,
+    caCerPath: string,
+    commonName: string,
+    options?: InstallRootCaOptions,
+): Promise<{ alreadyTrusted: boolean }> {
     const trusted = await isRootCaTrusted(caPemPath, caCerPath, commonName);
     if (trusted) {
         return { alreadyTrusted: true };
     }
 
     if (process.platform === 'darwin') {
+        options?.onBeforeInstall?.('darwin', caPemPath);
         const keychain = getMacLoginKeychainPath();
         await runExecFile('/usr/bin/security', [
             'add-trusted-cert',
@@ -135,6 +148,7 @@ export async function installRootCa(caPemPath: string, caCerPath: string, common
 
     if (process.platform === 'win32') {
         const certPath = existsSync(caCerPath) ? caCerPath : caPemPath;
+        options?.onBeforeInstall?.('win32', certPath);
         await runExecFile('certutil.exe', ['-user', '-addstore', 'Root', certPath], {
             timeoutMs: 60000,
             windowsHide: false,
@@ -169,13 +183,32 @@ export async function uninstallRootCa(certsDir: string, caPemPath: string, commo
         }
     }
     else if (process.platform === 'win32') {
+        let certExistsInStore = false;
         try {
-            await runExecFile('certutil.exe', ['-user', '-delstore', 'Root', commonName], 30000);
-            removedFromStore = true;
-            notes.push('已从 Windows 当前用户根证书库卸载');
+            const storeOut = await runExecFile('certutil.exe', ['-user', '-store', 'Root', commonName], 15000);
+            certExistsInStore = storeOut.includes(commonName);
         }
         catch {
+            certExistsInStore = false;
+        }
+
+        if (!certExistsInStore) {
             notes.push('Windows 证书库中未发现残留证书（或已移除）');
+        }
+        else {
+            try {
+                await runExecFile('certutil.exe', ['-user', '-delstore', 'Root', commonName], {
+                    timeoutMs: 60000,
+                    windowsHide: false,
+                    timeoutHint: '卸载根证书超时：Windows 确认弹窗未被点击或被后台拦截。请重试并在弹窗中点击「是」，或按 Win+R 运行 certmgr.msc 在「受信任的根证书颁发机构」中手动删除',
+                });
+                removedFromStore = true;
+                notes.push('已从 Windows 当前用户根证书库卸载');
+            }
+            catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                notes.push(`Windows 根证书库卸载未完成（${msg}）`);
+            }
         }
     }
     else {

@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/HeWhenJay/csuft-pingan-daka?style=flat-square&color=0f766e)](https://github.com/HeWhenJay/csuft-pingan-daka/releases/latest)
 [![Node](https://img.shields.io/badge/Node.js-%E2%89%A520.19%20%7C%2022%20LTS-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2563eb?style=flat-square)](#快速开始)
-[![Tests](https://img.shields.io/badge/Tests-18%20passed-147a4a?style=flat-square)](#工程质量与自动化测试)
+[![Tests](https://img.shields.io/badge/Tests-19%20passed-147a4a?style=flat-square)](#工程质量与自动化测试)
 [![License](https://img.shields.io/badge/License-MIT-63717b?style=flat-square)](./LICENSE)
 
 [快速开始（免安装）](#快速开始) · [三合一 OpenID 获取](#三合一-openid-获取方案) · [控制台核心能力](#控制台核心能力) · [隐私与安全设计](#隐私与安全设计) · [常见问题](#常见问题) · [贡献者](#贡献者)
@@ -158,7 +158,7 @@ v2.0.0 彻底移除了对 Python / `mitmproxy` 虚拟环境的强依赖，内置
 | `npm start` | 直接启动预编译后的生产版控制台与 API（`http://127.0.0.1:3001/`） |
 | `npm run dev` | 同时启动后端 API（`3001`）与 Vite 前端热更新（`4173`） |
 | `npm run build` / `npm run build:web` | 分别编译 TypeScript 后端（`out/`）与 React 前端（`web/dist/`） |
-| `npm test` | 编译并运行全部 18 个自动化单元测试 |
+| `npm test` | 编译并运行全部 19 个自动化单元测试 |
 | `npm run package:release` | 构建跨平台预构建发布包（`.zip` / `.tar.gz` + `SHA256SUMS.txt`） |
 | `npm run script` | 使用 `.env` 中的 OpenID 命令行手动签到 |
 | `npm run script:schedule-runner` | 执行一次自动定时签到入口 |
@@ -176,10 +176,10 @@ v2.0.0 彻底移除了对 Python / `mitmproxy` 虚拟环境的强依赖，内置
 
 ## 工程质量与自动化测试
 
-项目内置 **18 个基于原生 `node:test` 的自动化单元测试**，覆盖核心安全与调度链路：
+项目内置 **19 个基于原生 `node:test` 的自动化单元测试**，覆盖核心安全与调度链路：
 
 - 纯 Node.js X.509 v3 根 CA 与 SAN 叶证书签发、持久化复用、`openssl verify` 与真实 TLS 握手校验；
-- Windows 本地命令输出 UTF-8 / GBK 自动解码校验（`certutil.exe` 证书安装）；
+- Windows 本地命令输出 UTF-8 / GB18030 / GBK 自动解码校验与跨平台启动脚本换行规范（`.bat`/`.cmd` CRLF、`.command` LF）校验；
 - 纯 TS 零依赖 QR Code SVG 编码校验；
 - HAR / JSON / cURL / 纯文本 OpenID 提取与误报过滤；
 - 单域名精准 MITM 代理对非目标域名的纯 TCP 透明透传与 `AbortSignal` 秒级取消测试；
@@ -218,7 +218,7 @@ npm test
 | :--- | :--- |
 | [<img src="https://github.com/HeWhenJay.png?size=64" width="28" height="28" align="absmiddle" alt="HeWhenJay" /> **@HeWhenJay**](https://github.com/HeWhenJay) | 项目维护者；v2.0 控制台界面、零依赖单域名捕获与原生系统定时任务架构 |
 | [<img src="https://github.com/186526.png?size=64" width="28" height="28" align="absmiddle" alt="186526" /> **@186526**](https://github.com/186526) | 上游原项目作者（[186526/csuft-unsafe-dorm](https://github.com/186526/csuft-unsafe-dorm)） |
-| [<img src="https://github.com/AI343948.png?size=64" width="28" height="28" align="absmiddle" alt="AI343948" /> **@AI343948**](https://github.com/AI343948) | 贡献者；修复中文 Windows 下安装根证书弹窗被隐藏及 `certutil` 输出 GBK 乱码问题（[#5](https://github.com/HeWhenJay/csuft-pingan-daka/pull/5)） |
+| [<img src="https://github.com/AI343948.png?size=64" width="28" height="28" align="absmiddle" alt="AI343948" /> **@AI343948**](https://github.com/AI343948) | 贡献者；修复中文 Windows 下安装根证书弹窗被隐藏及 `certutil` 输出 GBK 乱码问题（[#5](https://github.com/HeWhenJay/csuft-pingan-daka/pull/5)），并定位报告 Windows `.bat`/`.cmd` 批处理 LF 换行解析错位问题 |
 
 ---
 
