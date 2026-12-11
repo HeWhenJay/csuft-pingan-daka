@@ -4,15 +4,61 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 
-function runExecFile(command: string, args: string[], timeoutMs = 20000): Promise<string> {
+type ExecFileOptions = {
+    timeoutMs?: number;
+    windowsHide?: boolean;
+    timeoutHint?: string;
+};
+
+/**
+ * Decode command stdout/stderr buffers, preferring UTF-8 and falling back to GBK
+ * for localized Windows tools such as certutil.exe.
+ */
+export function decodeCommandOutput(raw: Buffer | string | undefined): string {
+    if (!raw) {
+        return '';
+    }
+    if (typeof raw === 'string') {
+        return raw.trim();
+    }
+    try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(raw).trim();
+    }
+    catch {
+        try {
+            return new TextDecoder('gbk').decode(raw).trim();
+        }
+        catch {
+            return raw.toString('utf8').trim();
+        }
+    }
+}
+
+function runExecFile(command: string, args: string[], options: number | ExecFileOptions = 20000): Promise<string> {
+    const resolved: ExecFileOptions = typeof options === 'number' ? { timeoutMs: options } : options;
+    const timeoutMs = resolved.timeoutMs ?? 20000;
+    const windowsHide = resolved.windowsHide ?? true;
+
     return new Promise((resolve, reject) => {
-        execFile(command, args, { windowsHide: true, timeout: timeoutMs }, (error, stdout, stderr) => {
-            if (error) {
-                reject(new Error(stderr?.trim() || stdout?.trim() || error.message));
-                return;
-            }
-            resolve(stdout.trim());
-        });
+        execFile(
+            command,
+            args,
+            { windowsHide, timeout: timeoutMs, encoding: 'buffer' },
+            (error, stdout, stderr) => {
+                const stdoutText = decodeCommandOutput(stdout);
+                const stderrText = decodeCommandOutput(stderr);
+                if (error) {
+                    const detail = stderrText || stdoutText || error.message;
+                    if (error.killed && resolved.timeoutHint) {
+                        reject(new Error(`${resolved.timeoutHint}${detail ? `（输出：${detail}）` : ''}`));
+                        return;
+                    }
+                    reject(new Error(detail));
+                    return;
+                }
+                resolve(stdoutText);
+            },
+        );
     });
 }
 
@@ -89,7 +135,11 @@ export async function installRootCa(caPemPath: string, caCerPath: string, common
 
     if (process.platform === 'win32') {
         const certPath = existsSync(caCerPath) ? caCerPath : caPemPath;
-        await runExecFile('certutil.exe', ['-user', '-addstore', 'Root', certPath], 60000);
+        await runExecFile('certutil.exe', ['-user', '-addstore', 'Root', certPath], {
+            timeoutMs: 60000,
+            windowsHide: false,
+            timeoutHint: `安装根证书超时：Windows「安全性警告」确认弹窗未被点击或被后台拦截。请先双击 ${certPath} 安装到「当前用户 -> 受信任的根证书颁发机构」，再重新开始捕获`,
+        });
         return { alreadyTrusted: false };
     }
 
