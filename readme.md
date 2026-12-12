@@ -2,15 +2,15 @@
 
 # 中南林业科技大学 · 平安打卡控制台 (v2.0.0)
 
-**本地运行 · 零 Python 依赖 · 单域名精准捕获 · 系统级原生定时托管的 CSUFT 平安打卡 / 平安签到 / 晚打卡工具**
+**本地运行 · 无需 Python · 仅解密目标域名 · 支持系统原生定时任务的 CSUFT 平安打卡 / 平安签到 / 晚打卡工具**
 
 [![Release](https://img.shields.io/github/v/release/HeWhenJay/csuft-pingan-daka?style=flat-square&color=0f766e)](https://github.com/HeWhenJay/csuft-pingan-daka/releases/latest)
 [![Node](https://img.shields.io/badge/Node.js-%E2%89%A520.19%20%7C%2022%20LTS-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2563eb?style=flat-square)](#快速开始)
-[![Tests](https://img.shields.io/badge/Tests-19%20passed-147a4a?style=flat-square)](#工程质量与自动化测试)
+[![Tests](https://img.shields.io/badge/Tests-19%20passed-147a4a?style=flat-square)](#测试)
 [![License](https://img.shields.io/badge/License-MIT-63717b?style=flat-square)](./LICENSE)
 
-[快速开始（免安装）](#快速开始) · [三合一 OpenID 获取](#三合一-openid-获取方案) · [控制台核心能力](#控制台核心能力) · [隐私与安全设计](#隐私与安全设计) · [常见问题](#常见问题) · [贡献者](#贡献者)
+[快速开始](#快速开始) · [获取 OpenID](#获取-openid) · [主要功能](#主要功能) · [隐私与代理说明](#隐私与代理说明) · [常见问题](#常见问题) · [贡献者](#贡献者)
 
 </div>
 
@@ -22,35 +22,32 @@
 
 ## 实机演示
 
-![CSUFT 平安打卡控制台 v2.0 实机演示（含微信小窗点击登录与完整抓包闭环）](./docs/demo-console.gif)
+![CSUFT 平安打卡控制台 v2.0 实机演示（点击捕获、微信小窗登录与自动获取 OpenID）](./docs/demo-console.gif)
 
-- 🎬 **高清实机直录**：点击查看 [docs/demo-console.mp4](./docs/demo-console.mp4)（一镜到底实录：点击「开始本机捕获」→ 桌面微信小程序点击登录 → 实时命中 `getOpenidByJsCode` 捕获 OpenID → 自动还原系统代理并完成只读校验）
-- 👀 **演示预览模式**：启动后访问 `http://127.0.0.1:3001/?demo=1` 可用模拟数据直接体验控制台界面，不影响本地 `.env` 与日志。
+- **高清录像**：[docs/demo-console.mp4](./docs/demo-console.mp4)（实录流程：点击「开始本机捕获」→ 桌面微信小程序点击登录 → 捕获 `getOpenidByJsCode` 中的 OpenID → 自动还原系统代理并做只读校验）
+- **演示预览模式**：启动后访问 `http://127.0.0.1:3001/?demo=1` 可直接用模拟数据查看界面，不改动本地 `.env` 与日志。
 
 > [!TIP]
-> **关于本演示视频的录制工具 — [Better Quiet Computer Use](https://github.com/HeWhenJay/better-quiet-computer-use)**
+> **录制工具说明 — [Better Quiet Computer Use](https://github.com/HeWhenJay/better-quiet-computer-use)**
 >
-> 上方实机抓包演示视频**全程由作者自研的开源项目 [HeWhenJay/better-quiet-computer-use](https://github.com/HeWhenJay/better-quiet-computer-use) 完成操控与录制**（画面中可见的蓝色 AI 光标、跨窗轨迹拖尾、OCR 目标框选与操作状态胶囊均为该项目原生实时渲染，全程实现 `AI Focus Stolen: 0` 与 `Mouse Hijack: 0 px`）。
+> 上面的实机抓包视频**全程由作者的另一个开源项目 [HeWhenJay/better-quiet-computer-use](https://github.com/HeWhenJay/better-quiet-computer-use) 自动操作并录制**（画面中的蓝色 AI 光标、跨窗轨迹、OCR 识别框与状态胶囊都是该项目实时渲染的，全程不抢焦点也不劫持物理鼠标，`AI Focus Stolen: 0` / `Mouse Hijack: 0 px`）。
 >
-> **Better Quiet Computer Use** 是一套面向所有 MCP 宿主（Claude Code、Cursor、Codex、Windsurf、Cline、Antigravity 等）的**跨平台（macOS & Windows 10/11）零打扰静默 Computer Use MCP 套件**：
-> - **零抢焦点 & 零物理鼠标劫持**：后台原生控件读写与点击、平滑滚轮翻页、按住拖拽及本地离线 OCR（macOS Apple Vision / Windows WinRT OCR），全程不打断用户当前前台工作；
-> - **虚拟屏 / 离屏安全沙盒与多窗实况画中画**：在无共享边虚拟显示器（macOS）或屏外沙盒（Windows）静默运行有头浏览器与桌面应用，并配备 Codex 风格多窗口实时画中画与原生 AI 视觉光标；
-> - **完整工具生态**：支持免扩展接管日常浏览器、按需 VM/沙盒强隔离、跨平台 Gemini 网页静默控制，以及统一 CLI 与零依赖 Python / TypeScript SDK。
+> **Better Quiet Computer Use** 是一套面向 MCP 客户端（Claude Code、Cursor、Codex、Windsurf、Cline、Antigravity 等）的**跨平台（macOS & Windows 10/11）静默 Computer Use MCP 工具集**：
+> - **不抢焦点、不抢鼠标**：后台原生控件读写与点击、滚轮翻页、拖拽及离线 OCR（macOS Apple Vision / Windows WinRT OCR），执行期间不影响用户正常使用电脑；
+> - **虚拟屏 / 离屏沙盒与画中画**：在独立虚拟显示器（macOS）或屏外沙盒（Windows）里运行有头浏览器和桌面应用，提供多窗口实时画中画和原生 AI 光标；
+> - **常用扩展能力**：支持免插件接管日常浏览器、按需 VM 隔离、跨平台操作 Gemini 网页版，以及统一 CLI 和 Python / TypeScript SDK。
 
 ---
 
-## 隐私与安全设计
+## 隐私与代理说明
 
-> [!IMPORTANT]
-> **三项零妥协的本地安全底线**
->
-> 1. **100% 纯本地运行**：主 Web 控制台与 API 仅监听本机回环地址 `127.0.0.1:3001`，所有账号凭据、OpenID 与签到记录均保存在本地目录，绝不向任何第三方服务器上报个人数据。
-> 2. **纯 Node.js 单域名精准 MITM 代理（零 Python 依赖）**：内置抓包代理**仅对 `simp.csuft.edu.cn` 进行 TLS 解密**。微信聊天、微信支付、浏览器访问等所有其它 HTTPS 连接均走纯 TCP `CONNECT` 透明透传（不解密、不记录）；若抓包前本机已启用 HTTP / HTTPS / SOCKS5 上级代理（如 `127.0.0.1:10808`），会自动记录完整快照并在抓包期间**自动链式透明透传上级代理**，控制台实时显示透明放行次数。
-> 3. **三道系统代理崩溃自愈保险**：
->    - **抓取前快照**：修改系统代理前自动备份原网络代理配置（含 macOS `Wi-Fi` HTTP / HTTPS / SOCKS5 状态）至 `.runtime/proxy-backup.json`；
->    - **退出同步还原**：监听 `SIGINT` / `SIGTERM` / `SIGHUP` / `exit` 信号，捕获完成、取消或异常退出时同步按快照完整还原系统代理；
->    - **启动自检修复**：即使遭遇极端断电或强杀进程，下次启动时会自动检测残留快照并自动修复网络代理。
->    - 控制台内同时内置一键「**紧急恢复系统代理**」与一键「**卸载本地根证书**」按钮，随时可彻底清理环境。
+- **本地运行与存储**：Web 控制台和 API 仅监听本机 `127.0.0.1:3001`，OpenID、配置和签到日志都保存在本地目录，不向第三方发送数据。
+- **只解密目标域名**：内置 Node.js 代理（不依赖 Python）只解密 `simp.csuft.edu.cn` 的请求。微信聊天、微信支付、浏览器访问等其它 HTTPS 流量均通过 TCP `CONNECT` 直接透传，不解密也不记录。如果抓包前本机已启用代理（HTTP / HTTPS / SOCKS5，例如 `127.0.0.1:10808`），抓包期间会自动转发给原有上级代理，并在控制台显示透传次数。
+- **系统代理备份与恢复**：
+  - 修改系统代理前，会先把原有网络代理配置（含 macOS `Wi-Fi` 的 HTTP / HTTPS / SOCKS5 状态）保存到 `.runtime/proxy-backup.json`；
+  - 捕获结束、手动取消或进程收到退出信号（`SIGINT` / `SIGTERM` / `SIGHUP` / `exit`）时，自动按备份还原；
+  - 如果遇到强杀进程或意外断电，下次启动会自动检查残留备份并恢复代理；
+  - 控制台里也提供了「**紧急恢复系统代理**」和「**卸载本地根证书**」按钮，用完可以直接清理。
 
 ---
 
@@ -91,51 +88,51 @@ npm install
 
 ---
 
-## 三合一 OpenID 获取方案
+## 获取 OpenID
 
-v2.0.0 彻底移除了对 Python / `mitmproxy` 虚拟环境的强依赖，内置三种互补的 OpenID 提取路径：
+v2.0.0 不再需要安装 Python 或 `mitmproxy`，内置三种获取方式：
 
-| 获取模式 | 适用人群与场景 | 原理与特点 | 权限 / 证书要求 |
+| 方式 | 适用场景 | 说明 | 权限 / 证书要求 |
 | :--- | :--- | :--- | :--- |
-| **模式 1：本机零依赖精准捕获（推荐）** | Windows / macOS 且已装桌面微信 | 自动识别活跃网卡（Wi-Fi / 以太网），接管系统代理并自动链式透传原有 HTTP/HTTPS/SOCKS5 上级代理，仅解密 `simp.csuft.edu.cn`，支持秒级取消与退出完整还原 | 需临时信任本地根证书（支持控制台一键卸载） |
-| **模式 2：iPhone / iPad 局域网扫码抓包** | 无 PC 微信用户、Linux 用户、习惯手机操作 | 内置纯 TypeScript 二维码与 `.mobileconfig` 一键下发，手机扫码安装证书并配置 Wi-Fi 代理即可捕获 | 需 iOS 信任临时描述文件（用完即删） |
-| **模式 3：文本 / HAR / cURL 智能提取** | 已有抓包工具或受限网络环境（全平台通用） | 拖拽 `.har` 或粘贴 JSON / cURL / URL 响应自动解析 OpenID，兼容 Reqable / Stream / Proxyman / Charles / Fiddler | **零系统权限、零证书安装** |
+| **方式 1：本机捕获（推荐）** | Windows / macOS 且已装桌面微信 | 自动识别当前网卡（Wi-Fi / 以太网），接管系统代理并透传原有上级代理，仅解密 `simp.csuft.edu.cn`，支持随时取消并还原代理 | 需临时信任本地根证书（可在控制台一键卸载） |
+| **方式 2：iPhone / iPad 局域网扫码** | 无电脑微信、Linux 用户或习惯用手机 | 内置二维码与 `.mobileconfig` 下发，手机扫码安装证书并配置 Wi-Fi 代理即可捕获 | 需在 iOS 信任临时描述文件（用完即删） |
+| **方式 3：文本 / HAR / cURL 提取** | 已有抓包工具或受限网络（全平台） | 拖入 `.har` 或粘贴 JSON / cURL / URL 文本自动解析 OpenID，兼容 Reqable / Stream / Proxyman / Charles / Fiddler | 无需系统权限或安装证书 |
 
-### 关键操作与避坑提示
+### 常见注意事项
 
-- **全平台共性坑（小程序缓存）**：`getOpenidByJsCode` 仅在小程序重新登录时触发。开始捕获前，请在微信下拉「最近使用」**将“中南林业科技大学学生工作部”小程序删除后重新搜索打开**，进入「我的」点击重新登录。
-- **模式 2（iPhone / iPad）**：
-  - 扫码下载 `.mobileconfig` 时**必须使用系统自带 Safari 浏览器**（微信内置浏览器会拦截描述文件安装）。
-  - 安装描述文件后，请务必前往 **设置 → 通用 → 关于本机 → 证书信任设置**，手动打开该根证书的**完全信任开关**（漏掉此步会报 TLS 握手失败）。
-  - 若校园网开启了 **AP 隔离** 导致手机无法访问电脑局域网 IP，可改用手机开个人热点供电脑连接后再扫码。
-  - **Android 非 Root 设备**因系统策略默认忽略用户级 CA 证书，请直接使用**模式 1（本机捕获）**或**模式 3（Reqable / 抓包粘贴提取）**。
-- **高级备用方案**：如需使用传统方式，可在控制台「安全自愈与高级设置」中切换回 `mitmproxy`，或在 `.env` 中配置 `ENABLE_WMPF_DEBUGGER_FALLBACK=1`（详见 [WMPFDebugger 备用捕获说明](./docs/openid.md)）。
+- **小程序缓存问题**：`getOpenidByJsCode` 只有在小程序重新登录时才会触发。开始捕获前，请在微信「最近使用」里**删掉「中南林业科技大学学生工作部」小程序再重新搜索打开**，进入「我的」点击登录。
+- **iPhone / iPad 扫码**：
+  - 扫码下载 `.mobileconfig` 时**必须用系统 Safari 打开**（微信内置浏览器会拦截安装）。
+  - 安装描述文件后，还需要到 **设置 → 通用 → 关于本机 → 证书信任设置** 手动打开根证书的**完全信任开关**，否则会报 TLS 握手失败。
+  - 如果校园网开启了 **AP 隔离** 导致手机连不上电脑局域网 IP，可以让手机开热点给电脑连，再扫码。
+  - **Android 非 Root 设备**默认不信任用户 CA 证书，请直接用**方式 1（本机捕获）**或**方式 3（Reqable / 抓包粘贴提取）**。
+- **备用方式**：如需切回旧方案，可在控制台「安全自愈与高级设置」中切换 `mitmproxy`，或在 `.env` 里设置 `ENABLE_WMPF_DEBUGGER_FALLBACK=1`（见 [WMPFDebugger 备用捕获说明](./docs/openid.md)）。
 
 ---
 
-## 控制台核心能力
+## 主要功能
 
-### 1. 顶部 4 胶囊系统遥测条
-首屏实时汇聚运行关键指标：
-- **调度引擎状态**：实时显示 macOS `launchd` / Windows 任务计划程序 / `node-cron` 托管状态；
-- **下次自动打卡倒计时**：精确至秒的动态倒计时；
-- **账号健康度（一键全量探活）**：汇总多账号校验结果，一键并发探活；
-- **网络代理安全态**：实时监控代理是否处于干净直连态，异常或捕获中一键恢复。
+### 1. 顶部状态栏
+页面顶部实时展示四项运行状态：
+- **定时调度**：当前生效的调度方式（macOS `launchd` / Windows 任务计划程序 / `node-cron`）；
+- **下次打卡倒计时**：距离下一次自动签到的剩余时间；
+- **账号状态**：汇总各账号校验结果，支持一键批量检测；
+- **系统代理状态**：显示当前是否已恢复直连/原代理，异常时可直接点按钮恢复。
 
-### 2. 多账号管理与只读连通性测试
-- 支持多账号集中管理、自定义备注标签（如“主号”、“室友号”）与一键复制，OpenID 默认隐藏中间字符并支持一键显隐；
-- 内置 **只读连通性测试**（`POST /api/accounts/verify`），验证 OpenID 是否有效并查看今日是否已签，**绝不触发实际打卡提交**；
-- `.env` 保持 `openid=id1,id2` 格式 100% 向后兼容。
+### 2. 多账号管理与只读校验
+- 支持添加多个账号、自定义备注（如“主号”、“室友号”）和一键复制，OpenID 默认隐藏中间字符，可手动切换明文显示；
+- 内置**只读校验**（`POST /api/accounts/verify`），只检查 OpenID 是否有效及今日是否已签，**不会触发实际打卡**；
+- `.env` 沿用 `openid=id1,id2` 格式，兼容旧版配置。
 
-### 3. 90 天打卡历史热力图与分级日志归档
-- 扫描本地 `总日志/` 生成类似 GitHub Contributions 的 90 天打卡热力图（成功天数、连续打卡天数、累计执行次数）；
-- 点击任意日期格子或下方最近记录，可直接展开查看完整执行日志；
-- 自动签到日志按 `总日志/2026年日志/12月日志/第1周日志/年-月-日-时-分-秒+结果.log` 自动归档。
+### 3. 90 天历史热力图与日志归档
+- 扫描本地 `总日志/` 生成类似 GitHub Contributions 的 90 天签到热力图（统计成功天数、连续天数和总次数）；
+- 点击任意日期格子或下方最近记录可直接展开对应日志；
+- 签到日志按 `总日志/2026年日志/12月日志/第1周日志/年-月-日-时-分-秒+结果.log` 归档。
 
-### 4. 系统级原生定时任务（关掉窗口照常运行）
-- **macOS**：自动生成并加载用户级 `launchd` LaunchAgent（标准源文件与日志统一归口在 `automation/launchd/`）；
-- **Windows**：自动注册 Windows 任务计划程序 `CSUFT-Pingan-Daka-Schedule`，启用错过尽快补跑与失败自动重试；
-- **智能去重与补跑**：当日已成功签到自动跳过，失败则支持后续补跑；系统任务安装成功后，**关闭浏览器控制台与终端窗口不会中断定时打卡**。
+### 4. 系统原生定时任务（关闭窗口仍可运行）
+- **macOS**：自动生成并加载用户级 `launchd` LaunchAgent（配置文件和日志放在 `automation/launchd/`）；
+- **Windows**：自动注册 Windows 任务计划程序 `CSUFT-Pingan-Daka-Schedule`，支持错过补跑与失败重试；
+- **自动跳过与补跑**：当天已经签到成功会自动跳过，失败时可在后续窗口补跑；注册系统任务后，**关闭浏览器和终端不会影响定时打卡**。
 - **macOS 常驻网页服务（可选）**：
   ```bash
   npm run build && npm run build:web
@@ -152,33 +149,33 @@ v2.0.0 彻底移除了对 Python / `mitmproxy` 虚拟环境的强依赖，内置
 | `npm start` | 直接启动预编译后的生产版控制台与 API（`http://127.0.0.1:3001/`） |
 | `npm run dev` | 同时启动后端 API（`3001`）与 Vite 前端热更新（`4173`） |
 | `npm run build` / `npm run build:web` | 分别编译 TypeScript 后端（`out/`）与 React 前端（`web/dist/`） |
-| `npm test` | 编译并运行全部 19 个自动化单元测试 |
+| `npm test` | 编译并运行全部 19 个单元测试 |
 | `npm run package:release` | 构建跨平台预构建发布包（`.zip` / `.tar.gz` + `SHA256SUMS.txt`） |
 | `npm run script` | 使用 `.env` 中的 OpenID 命令行手动签到 |
 | `npm run script:schedule-runner` | 执行一次自动定时签到入口 |
 | `npm run service:install-web` | 安装 macOS 常驻网页与 API 服务 |
-| `npm run launchd:check` | 巡检 macOS LaunchAgent 路径与配置规范 |
+| `npm run launchd:check` | 检查 macOS LaunchAgent 路径与配置 |
 
 | 端口 | 绑定地址 | 用途 |
 | :--- | :--- | :--- |
-| `3001` | 仅 `127.0.0.1` | 后端 API 与本地 Web 控制台（绝不对外暴露） |
+| `3001` | 仅 `127.0.0.1` | 后端 API 与本地 Web 控制台 |
 | `4173` | 仅 `127.0.0.1` | Vite 开发服务器（仅 `npm run dev` 使用） |
-| `8866` | 本机 `127.0.0.1` / 扫码 `0.0.0.0` | 单域名精准捕获临时代理（捕获结束立即关闭） |
-| `62000` | 仅 `127.0.0.1` | WMPFDebugger WebSocket（仅显式启用备用方案时使用） |
+| `8866` | 本机 `127.0.0.1` / 扫码 `0.0.0.0` | 抓包临时代理（捕获结束后立即关闭） |
+| `62000` | 仅 `127.0.0.1` | WMPFDebugger WebSocket（仅启用备用方案时使用） |
 
 ---
 
-## 工程质量与自动化测试
+## 测试
 
-项目内置 **19 个基于原生 `node:test` 的自动化单元测试**，覆盖核心安全与调度链路：
+项目内置 **19 个基于 Node 原生 `node:test` 的单元测试**，覆盖以下模块：
 
-- 纯 Node.js X.509 v3 根 CA 与 SAN 叶证书签发、持久化复用、`openssl verify` 与真实 TLS 握手校验；
-- Windows 本地命令输出 UTF-8 / GB18030 / GBK 自动解码校验与跨平台启动脚本换行规范（`.bat`/`.cmd` CRLF、`.command` LF）校验；
-- 纯 TS 零依赖 QR Code SVG 编码校验；
+- Node.js X.509 v3 根 CA 与 SAN 叶证书签发、复用、`openssl verify` 与真实 TLS 握手校验；
+- Windows 命令输出 UTF-8 / GB18030 / GBK 解码，以及启动脚本换行规范（`.bat`/`.cmd` 为 CRLF，`.command` 为 LF）；
+- 纯 TypeScript 二维码 SVG 编码；
 - HAR / JSON / cURL / 纯文本 OpenID 提取与误报过滤；
-- 单域名精准 MITM 代理对非目标域名的纯 TCP 透明透传与 `AbortSignal` 秒级取消测试；
+- MITM 代理对非目标域名的 TCP 透传与 `AbortSignal` 取消机制；
 - 90 天日志热力图聚合、日志读取与路径穿越防护；
-- macOS `launchd` / Windows 任务计划程序脚本生成、执行锁防重入与上海时区推导。
+- macOS `launchd` / Windows 任务计划程序脚本生成、执行锁防重入与上海时区计算。
 
 ```bash
 npm test
@@ -189,12 +186,12 @@ npm test
 ## 常见问题
 
 ### 捕获启动后微信一直抓不到 OpenID？
-1. 确认已在微信「最近使用」中**删除平安打卡小程序**后再重新搜索打开，并进入「我的」点击重新登录；
-2. 检查系统网络是否开了全局 VPN / 代理软件抢占系统代理（抓包期间可先暂停其它代理工具）；
-3. 若本机微信受限，直接切换到「**iPhone 扫码抓包**」或「**文本 / HAR 智能提取**」。
+1. 确认已在微信「最近使用」中**删掉平安打卡小程序**后再重新搜索打开，并进入「我的」点击登录；
+2. 检查是否开了全局 VPN 或其它代理软件抢占系统代理（抓包时可先暂停）；
+3. 如果本机微信受限，可以直接改用「**iPhone 扫码抓包**」或「**文本 / HAR 智能提取**」。
 
 ### 异常关闭导致电脑无法上网怎么办？
-正常情况下，退出进程或重新启动本项目时会自动通过 `.runtime/proxy-backup.json` 恢复系统代理；也可以在控制台顶部遥测条或「安全自愈与高级设置」中点击「**紧急恢复系统代理**」，或手动在系统网络设置中关闭 `127.0.0.1:8866` 代理。
+正常情况下，退出进程或重新启动本项目时会自动根据 `.runtime/proxy-backup.json` 恢复系统代理；也可以在控制台顶部状态栏或「安全自愈与高级设置」里点击「**紧急恢复系统代理**」，或者手动在系统网络设置中关闭 `127.0.0.1:8866` 代理。
 
 ### 相关文档
 - [详细项目说明与使用指南](./docs/项目说明与使用指南.md)
