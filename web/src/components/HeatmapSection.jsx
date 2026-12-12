@@ -17,11 +17,25 @@ function formatDateKey(dateObj) {
   return `${year}-${month}-${day}`;
 }
 
+function getDayFinalResult(day) {
+  if (!day || !day.total) return null;
+  if (day.finalResult) return day.finalResult;
+  if (Array.isArray(day.entries) && day.entries.length > 0) {
+    const latestEffective = day.entries.find((entry) => entry?.result && entry.result !== 'skipped');
+    if (latestEffective) return latestEffective.result;
+    return day.entries[0]?.result || null;
+  }
+  if (day.success > 0) return 'success';
+  if (day.failure > 0) return 'failure';
+  if (day.skipped > 0) return 'skipped';
+  return null;
+}
+
 function getDayLevel(day) {
-  if (!day || !day.total) return 'level-empty';
-  if (day.failure > 0) return 'level-failure';
-  if (day.success > 0) return 'level-success';
-  if (day.skipped > 0) return 'level-skipped';
+  const finalResult = getDayFinalResult(day);
+  if (finalResult === 'success') return 'level-success';
+  if (finalResult === 'failure') return 'level-failure';
+  if (finalResult === 'skipped') return 'level-skipped';
   return 'level-empty';
 }
 
@@ -43,11 +57,17 @@ function buildDayTitle(day) {
   if (!day.total) {
     return `${day.date} · 无执行记录`;
   }
+  const finalResult = getDayFinalResult(day);
+  const finalLabel = finalResult === 'success'
+    ? '最终成功'
+    : finalResult === 'failure'
+      ? '最终失败'
+      : '仅跳过';
   const parts = [];
   if (day.success > 0) parts.push(`成功 ${day.success}`);
   if (day.failure > 0) parts.push(`失败 ${day.failure}`);
   if (day.skipped > 0) parts.push(`跳过 ${day.skipped}`);
-  return `${day.date} · 共 ${day.total} 次（${parts.join('，')}）`;
+  return `${day.date} · ${finalLabel} · 共 ${day.total} 次（${parts.join('，')}）`;
 }
 
 export default function HeatmapSection({ history, loading, onRefresh, onReadLogFile }) {
@@ -98,6 +118,7 @@ export default function HeatmapSection({ history, loading, onRefresh, onReadLogF
             success: 0,
             failure: 0,
             skipped: 0,
+            finalResult: null,
             entries: [],
           }
         );
@@ -220,11 +241,11 @@ export default function HeatmapSection({ history, loading, onRefresh, onReadLogF
           </span>
           <span>
             <i className="heatmap-cell level-success" />
-            全成功
+            成功
           </span>
           <span>
             <i className="heatmap-cell level-failure" />
-            含失败
+            失败
           </span>
           <span>
             <i className="heatmap-cell level-skipped" />

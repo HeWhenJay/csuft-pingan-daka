@@ -19,6 +19,7 @@ export type HeatmapDay = {
     success: number;
     failure: number;
     skipped: number;
+    finalResult: LogResultType | null;
     entries: LogEntrySummary[];
 };
 
@@ -134,6 +135,14 @@ function resolveLogOutcome(
     return { resultLabel: rawResultLabel, summary: adjustedSummary };
 }
 
+function resolveDayFinalResult(entries: LogEntrySummary[]): LogResultType | null {
+    if (entries.length === 0) {
+        return null;
+    }
+    const latestEffective = entries.find((entry) => entry.result !== 'skipped');
+    return latestEffective ? latestEffective.result : 'skipped';
+}
+
 export async function loadLogHistory(projectRoot: string, rangeDays = 90): Promise<LogHistoryResponse> {
     const logRoot = path.join(projectRoot, '总日志');
     const clampedDays = Math.min(Math.max(Number(rangeDays) || 90, 7), 365);
@@ -153,6 +162,7 @@ export async function loadLogHistory(projectRoot: string, rangeDays = 90): Promi
                 success: 0,
                 failure: 0,
                 skipped: 0,
+                finalResult: null,
                 entries: [],
             });
         }
@@ -223,11 +233,12 @@ export async function loadLogHistory(projectRoot: string, rangeDays = 90): Promi
     let successDays = 0;
 
     for (const day of days) {
+        day.finalResult = resolveDayFinalResult(day.entries);
         totalRuns += day.total;
         successRuns += day.success;
         failureRuns += day.failure;
         skippedRuns += day.skipped;
-        if (day.success > 0) {
+        if (day.finalResult === 'success') {
             successDays++;
         }
     }
@@ -236,7 +247,7 @@ export async function loadLogHistory(projectRoot: string, rangeDays = 90): Promi
     let streakDays = 0;
     for (let i = days.length - 1; i >= 0; i--) {
         const day = days[i];
-        if (day.success > 0) {
+        if (day.finalResult === 'success') {
             streakDays++;
         }
         else if (i === days.length - 1 && day.total === 0) {

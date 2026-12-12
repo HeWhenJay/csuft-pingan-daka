@@ -57,6 +57,7 @@ export function buildDemoHistory() {
             success,
             failure,
             skipped,
+            finalResult: total > 0 ? result : null,
             entries: entry ? [entry] : [],
         });
 

@@ -347,3 +347,46 @@ test('log history treats leave-only legacy failures as normal while preserving r
         await rm(tmpDir, { recursive: true, force: true });
     }
 });
+
+test('heatmap finalResult marks retried-then-succeeded days green and only truly failed days red', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'csuft-final-result-'));
+    try {
+        const now = Date.now();
+        const formatDay = (offsetDays: number) => new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Shanghai',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).format(new Date(now - offsetDays * 24 * 60 * 60 * 1000));
+
+        const day0 = formatDay(0);
+        const day1 = formatDay(1);
+        const day2 = formatDay(2);
+        const logDir = path.join(tmpDir, '总日志', '2026年日志', '12月日志', '第2周日志');
+        await mkdir(logDir, { recursive: true });
+
+        // day0: 先失败，后补跑成功，随后再次触发因已签跳过 -> 最终仍为 success
+        await writeFile(path.join(logDir, `${day0}-21-05-00失败.log`), '自动签到统计：成功 0，跳过 0，失败 2。\n', 'utf8');
+        await writeFile(path.join(logDir, `${day0}-21-15-00成功.log`), '自动签到统计：成功 2，跳过 0，失败 0。\n', 'utf8');
+        await writeFile(path.join(logDir, `${day0}-21-20-00跳过.log`), `今天（${day0}）已经自动签到成功过，本次不再重复执行。\n`, 'utf8');
+
+        // day1: 先失败，后补跑成功 -> 最终为 success
+        await writeFile(path.join(logDir, `${day1}-21-05-00失败.log`), '自动签到统计：成功 0，跳过 0，失败 4。\n', 'utf8');
+        await writeFile(path.join(logDir, `${day1}-21-30-00成功.log`), '自动签到统计：成功 4，跳过 0，失败 0。\n', 'utf8');
+
+        // day2: 仅有失败，没有后续成功 -> 最终为 failure
+        await writeFile(path.join(logDir, `${day2}-21-05-00失败.log`), '自动签到统计：成功 0，跳过 0，失败 4。\n', 'utf8');
+
+        const history = await loadLogHistory(tmpDir, 14);
+        const byDate = new Map(history.days.map((d) => [d.date, d]));
+
+        assert.equal(byDate.get(day0)?.finalResult, 'success');
+        assert.equal(byDate.get(day1)?.finalResult, 'success');
+        assert.equal(byDate.get(day2)?.finalResult, 'failure');
+        assert.equal(history.stats.successDays, 2);
+        assert.equal(history.stats.streakDays, 2);
+    }
+    finally {
+        await rm(tmpDir, { recursive: true, force: true });
+    }
+});
