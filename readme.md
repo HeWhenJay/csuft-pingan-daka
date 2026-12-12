@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/HeWhenJay/csuft-pingan-daka?style=flat-square&color=0f766e)](https://github.com/HeWhenJay/csuft-pingan-daka/releases/latest)
 [![Node](https://img.shields.io/badge/Node.js-%E2%89%A520.19%20%7C%2022%20LTS-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2563eb?style=flat-square)](#快速开始)
-[![Tests](https://img.shields.io/badge/Tests-19%20passed-147a4a?style=flat-square)](#测试)
+[![Tests](https://img.shields.io/badge/Tests-21%20passed-147a4a?style=flat-square)](#测试)
 [![License](https://img.shields.io/badge/License-MIT-63717b?style=flat-square)](./LICENSE)
 
 [快速开始](#快速开始) · [获取 OpenID](#获取-openid) · [主要功能](#主要功能) · [隐私与代理说明](#隐私与代理说明) · [常见问题](#常见问题) · [贡献者](#贡献者)
@@ -149,7 +149,7 @@ v2.0.0 不再需要安装 Python 或 `mitmproxy`，内置三种获取方式：
 | `npm start` | 直接启动预编译后的生产版控制台与 API（`http://127.0.0.1:3001/`） |
 | `npm run dev` | 同时启动后端 API（`3001`）与 Vite 前端热更新（`4173`） |
 | `npm run build` / `npm run build:web` | 分别编译 TypeScript 后端（`out/`）与 React 前端（`web/dist/`） |
-| `npm test` | 编译并运行全部 19 个单元测试 |
+| `npm test` | 编译并运行全部 21 个单元测试 |
 | `npm run package:release` | 构建跨平台预构建发布包（`.zip` / `.tar.gz` + `SHA256SUMS.txt`） |
 | `npm run script` | 使用 `.env` 中的 OpenID 命令行手动签到 |
 | `npm run script:schedule-runner` | 执行一次自动定时签到入口 |
@@ -167,7 +167,7 @@ v2.0.0 不再需要安装 Python 或 `mitmproxy`，内置三种获取方式：
 
 ## 测试
 
-项目内置 **19 个基于 Node 原生 `node:test` 的单元测试**，覆盖以下模块：
+项目内置 **21 个基于 Node 原生 `node:test` 的单元测试**，覆盖以下模块：
 
 - Node.js X.509 v3 根 CA 与 SAN 叶证书签发、复用、`openssl verify` 与真实 TLS 握手校验；
 - Windows 命令输出 UTF-8 / GB18030 / GBK 解码，以及启动脚本换行规范（`.bat`/`.cmd` 为 CRLF，`.command` 为 LF）；

@@ -47,6 +47,23 @@ export function getDistance(
     return ((l *= 6378.137), (l = Math.round(1e4 * l) / 10));
 }
 
+export function isLeaveRecordStatus(
+    recordStatus: Pick<types.RecordStatus, 'signStatus' | 'signStatusName'> | null | undefined,
+    taskDetail?: Pick<types.TaskInfo, 'leaveFlag'> | null,
+): boolean {
+    if (!recordStatus) {
+        return Boolean(taskDetail?.leaveFlag);
+    }
+    if (recordStatus.signStatus === 0) {
+        return false;
+    }
+    const statusName = (recordStatus.signStatusName ?? '').trim();
+    if (recordStatus.signStatus === 2 || statusName.includes('请假')) {
+        return true;
+    }
+    return Boolean(taskDetail?.leaveFlag);
+}
+
 export class unsafeDorm {
     private readonly baseUrl = constant.BASE_API_URL;
 
@@ -383,6 +400,12 @@ export class unsafeDorm {
             );
         }
 
+        if (isLeaveRecordStatus(recordStatus, this.taskList[taskId])) {
+            throw new Error(
+                `Record is marked as leave (${recordStatus.signStatusName || '请假'}), no need to submit sign record.`,
+            );
+        }
+
         const taskInfo = this.taskList[taskId];
 
         // Check Location & Dorm Info
@@ -468,7 +491,10 @@ export class unsafeDorm {
         });
 
         if (!request.data.success) {
-            throw new Error(`Failed to sign record, message: ${request.data}`);
+            const detail = typeof request.data?.msg === 'string' && request.data.msg.trim()
+                ? request.data.msg.trim()
+                : JSON.stringify(request.data);
+            throw new Error(`Failed to sign record, message: ${detail}`);
         }
 
         const recheckRecordStatus = await this.getRecordStatus(taskId);

@@ -11,6 +11,7 @@ import { decodeCommandOutput } from '../capture/cert-trust.js';
 import { runSingleDomainMitmCapture } from '../capture/mitm-proxy.js';
 import { generateQrSvg } from '../capture/qr-svg.js';
 import { extractOpenIdsFromText } from '../capture/text-extractor.js';
+import { isLeaveRecordStatus } from '../index.js';
 import { loadLogHistory, maskOpenId, readScheduleLogFile, redactLogText } from '../logs-history.js';
 
 test('pure Node.js X.509 v3 Root CA and SAN Leaf cert pass TLS handshake and OpenSSL verify', async () => {
@@ -243,4 +244,106 @@ test('Windows batch launchers use CRLF and macOS shell launcher uses LF', async 
 
     const macScript = await readFile(path.join(projectRoot, '一键启动.command'));
     assert.equal(macScript.includes(0x0d), false, '一键启动.command must use LF line endings');
+});
+
+test('isLeaveRecordStatus detects leave status without misclassifying signed or unsigned accounts', () => {
+    assert.equal(isLeaveRecordStatus({ signStatus: 2, signStatusName: '请假' }, { leaveFlag: true }), true);
+    assert.equal(isLeaveRecordStatus({ signStatus: 2, signStatusName: '' }, { leaveFlag: false }), true);
+    assert.equal(isLeaveRecordStatus({ signStatus: 3, signStatusName: '已请假' }, { leaveFlag: false }), true);
+    assert.equal(isLeaveRecordStatus({ signStatus: 3, signStatusName: '未签' }, { leaveFlag: true }), true);
+    assert.equal(isLeaveRecordStatus({ signStatus: 0, signStatusName: '正常' }, { leaveFlag: true }), false);
+    assert.equal(isLeaveRecordStatus({ signStatus: 3, signStatusName: '未签' }, { leaveFlag: false }), false);
+    assert.equal(isLeaveRecordStatus(null, { leaveFlag: true }), true);
+    assert.equal(isLeaveRecordStatus(null, { leaveFlag: false }), false);
+});
+
+test('log history treats leave-only legacy failures as normal while preserving real failures', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'csuft-leave-logs-'));
+    try {
+        const now = Date.now();
+        const formatDay = (offsetDays: number) => new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Shanghai',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).format(new Date(now - offsetDays * 24 * 60 * 60 * 1000));
+
+        const day0 = formatDay(0);
+        const day1 = formatDay(1);
+        const day2 = formatDay(2);
+        const logDir = path.join(tmpDir, '总日志', '2026年日志', '12月日志', '第2周日志');
+        await mkdir(logDir, { recursive: true });
+
+        // 1. 新版日志：3 成功 + 1 请假，直接记录为成功
+        await writeFile(
+            path.join(logDir, `${day0}-21-05-10成功.log`),
+            [
+                `自动签到触发时间：${day0} 21:05:10`,
+                '开始处理 openid: oTestUserLeaveAccount0000001',
+                '获取签到状态成功！当前签到状态: 请假',
+                '当前处于请假状态，无需签到，继续下一个 openid（如果有）。',
+                '处理结束 openid: oTestUserLeaveAccount0000001',
+                '自动签到统计：成功 3，请假 1，跳过 0，失败 0。',
+            ].join('\n'),
+            'utf8',
+        );
+
+        // 2. 旧版历史日志：仅因请假误提交导致 1 次失败，应归为正常成功
+        await writeFile(
+            path.join(logDir, `${day1}-21-05-57失败.log`),
+            [
+                `自动签到触发时间：${day1} 21:05:06`,
+                '开始处理 openid: oTestUserNormalAccount000001',
+                '获取签到状态成功！当前签到状态: 正常',
+                '处理结束 openid: oTestUserNormalAccount000001',
+                '开始处理 openid: oTestUserLeaveAccount0000002',
+                '获取签到状态成功！当前签到状态: 请假',
+                '发生错误: Error: Failed to sign record, message: [object Object]',
+                '尝试失败！请检查 openid 是否正确，或者当前是否允许签到/补签。',
+                '处理结束 openid: oTestUserLeaveAccount0000002',
+                '自动签到统计：成功 3，跳过 0，失败 1。',
+            ].join('\n'),
+            'utf8',
+        );
+
+        // 3. 混合失败日志：1 个请假误判 + 1 个真实失败，仍必须保持失败
+        await writeFile(
+            path.join(logDir, `${day2}-21-05-59失败.log`),
+            [
+                `自动签到触发时间：${day2} 21:05:06`,
+                '开始处理 openid: oTestUserLeaveAccount0000003',
+                '获取签到状态成功！当前签到状态: 请假',
+                '发生错误: Error: Failed to sign record, message: [object Object]',
+                '尝试失败！请检查 openid 是否正确，或者当前是否允许签到/补签。',
+                '处理结束 openid: oTestUserLeaveAccount0000003',
+                '开始处理 openid: oTestUserBrokenAccount000004',
+                '获取签到状态成功！当前签到状态: 未签',
+                '发生错误: Error: connect ETIMEDOUT',
+                '尝试失败！请检查 openid 是否正确，或者当前是否允许签到/补签。',
+                '处理结束 openid: oTestUserBrokenAccount000004',
+                '自动签到统计：成功 2，跳过 0，失败 2。',
+            ].join('\n'),
+            'utf8',
+        );
+
+        const history = await loadLogHistory(tmpDir, 30);
+        assert.equal(history.stats.successRuns, 2);
+        assert.equal(history.stats.failureRuns, 1);
+        assert.equal(history.stats.streakDays, 2);
+
+        const legacyFixed = history.recent.find((item) => item.date === day1);
+        assert.ok(legacyFixed);
+        assert.equal(legacyFixed.result, 'success');
+        assert.equal(legacyFixed.resultLabel, '成功');
+        assert.equal(legacyFixed.summary, '自动签到统计：成功 3，请假 1，跳过 0，失败 0。');
+
+        const mixedFailure = history.recent.find((item) => item.date === day2);
+        assert.ok(mixedFailure);
+        assert.equal(mixedFailure.result, 'failure');
+        assert.equal(mixedFailure.resultLabel, '失败');
+        assert.equal(mixedFailure.summary, '自动签到统计：成功 2，请假 1，跳过 0，失败 1。');
+    }
+    finally {
+        await rm(tmpDir, { recursive: true, force: true });
+    }
 });

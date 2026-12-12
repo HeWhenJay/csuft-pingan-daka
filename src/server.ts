@@ -5,7 +5,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { URL } from 'node:url';
-import unsafeDorm from './index.js';
+import unsafeDorm, { isLeaveRecordStatus } from './index.js';
 import main, { type MainEvents } from './scripts/main.js';
 import {
     type ScheduleConfig,
@@ -94,6 +94,7 @@ type Summary = {
     signStatus: string | null;
     signedSuccess: boolean;
     alreadySigned: boolean;
+    onLeave: boolean;
     account: null | {
         userName: string;
         schoolName: string;
@@ -241,6 +242,7 @@ async function verifySingleOpenId(openid: string): Promise<AccountVerifySnapshot
         let taskName: string | undefined;
         let signStatusName: string | undefined;
         let alreadySigned: boolean | undefined;
+        let isOnLeave: boolean | undefined;
         let signStartTime: string | undefined;
         let signEndTime: string | undefined;
 
@@ -260,6 +262,7 @@ async function verifySingleOpenId(openid: string): Promise<AccountVerifySnapshot
                 if (status) {
                     signStatusName = status.signStatusName;
                     alreadySigned = status.signStatus === 0;
+                    isOnLeave = isLeaveRecordStatus(status, detail);
                 }
             }
         }
@@ -277,6 +280,7 @@ async function verifySingleOpenId(openid: string): Promise<AccountVerifySnapshot
             taskName,
             signStatusName,
             alreadySigned,
+            isOnLeave,
             signStartTime,
             signEndTime,
             error: null,
@@ -707,6 +711,7 @@ async function handleSignInStream(res: ServerResponse, url: URL) {
             signStatus: null,
             signedSuccess: false,
             alreadySigned: false,
+            onLeave: false,
             account: null,
             task: null,
             error: '当前已有签到任务正在执行。',
@@ -733,6 +738,7 @@ async function handleSignInStream(res: ServerResponse, url: URL) {
             signStatus: null,
             signedSuccess: false,
             alreadySigned: false,
+            onLeave: false,
             account: null,
             task: null,
             error: '请先添加或捕获至少一个 OpenID 再执行打卡。',
@@ -749,14 +755,20 @@ async function handleSignInStream(res: ServerResponse, url: URL) {
         signStatus: null,
         signedSuccess: false,
         alreadySigned: false,
+        onLeave: false,
         account: null,
         task: null,
         error: null,
     };
 
+    let currentTaskDetail: TaskDetails | null = null;
+    let realError: string | null = null;
+    let timeWindowNotice: string | null = null;
+
     const events = new EventEmitter<MainEvents>();
 
     events.on('start', (activeOpenid) => {
+        currentTaskDetail = null;
         sendEvent(res, 'start', { openid: maskOpenId(activeOpenid), at: new Date().toISOString() });
     });
     events.on('wait', (time) => {
@@ -778,6 +790,7 @@ async function handleSignInStream(res: ServerResponse, url: URL) {
         sendEvent(res, 'signInResult', summary.account);
     });
     events.on('taskDetail', (_openid, taskDetail: TaskDetails) => {
+        currentTaskDetail = taskDetail;
         summary.withinTimeWindow = true;
         summary.task = {
             taskName: taskDetail.taskName,
@@ -788,38 +801,53 @@ async function handleSignInStream(res: ServerResponse, url: URL) {
     });
     events.on('signTimeInvalid', (_openid, startTime: string, endTime: string) => {
         summary.withinTimeWindow = false;
-        summary.error = `当前时间不在签到窗口内：${startTime} - ${endTime}。`;
+        timeWindowNotice = `当前时间不在签到窗口内：${startTime} - ${endTime}。`;
         sendEvent(res, 'signTimeInvalid', {
             signStartTime: startTime,
             signEndTime: endTime,
-            message: summary.error,
+            message: timeWindowNotice,
         });
     });
     events.on('recordStatus', (_openid, recordStatus: RecordStatus) => {
+        const isOnLeave = isLeaveRecordStatus(recordStatus, currentTaskDetail);
         summary.signStatus = recordStatus.signStatusName;
-        summary.alreadySigned = recordStatus.signStatus === 0;
+        summary.alreadySigned = summary.alreadySigned || recordStatus.signStatus === 0;
+        summary.onLeave = summary.onLeave || isOnLeave;
         sendEvent(res, 'recordStatus', {
             signStatus: recordStatus.signStatus,
             signStatusName: recordStatus.signStatusName,
             signTime: recordStatus.signTime,
             taskName: recordStatus.taskName,
+            isOnLeave,
         });
     });
     events.on('signRecordResponse', (_openid, signRecordResponse: boolean) => {
-        summary.signedSuccess = signRecordResponse;
+        summary.signedSuccess = summary.signedSuccess || signRecordResponse;
         sendEvent(res, 'signRecordResponse', { signedSuccess: signRecordResponse });
     });
     events.on('error', (error) => {
-        summary.error = serializeError(error);
-        sendEvent(res, 'error', { message: summary.error });
+        realError = serializeError(error);
+        summary.error = realError;
+        sendEvent(res, 'error', { message: realError });
     });
 
     try {
-        await main(openids, events);
+        const loopResult = await main(openids, events);
+        summary.onLeave = summary.onLeave || loopResult.leaveCount > 0;
+        if (loopResult.failureCount === 0 && !realError) {
+            summary.error = null;
+        }
+        else if (realError) {
+            summary.error = realError;
+        }
+        else if (timeWindowNotice && !summary.signedSuccess && !summary.alreadySigned && !summary.onLeave) {
+            summary.error = timeWindowNotice;
+        }
     }
     catch (error) {
-        summary.error = serializeError(error);
-        sendEvent(res, 'error', { message: summary.error });
+        realError = serializeError(error);
+        summary.error = realError;
+        sendEvent(res, 'error', { message: realError });
     }
     finally {
         summary.completedAt = new Date().toISOString();

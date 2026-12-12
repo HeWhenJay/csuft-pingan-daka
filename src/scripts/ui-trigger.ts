@@ -8,6 +8,7 @@ type Summary = {
     signStatus: string | null;
     signedSuccess: boolean;
     alreadySigned: boolean;
+    onLeave?: boolean;
     account: null | {
         userName: string;
         schoolName: string;
@@ -70,7 +71,9 @@ function reportSummary(summary: Summary) {
                 ? '成功'
                 : summary.alreadySigned
                     ? '已签到'
-                    : '未成功'
+                    : summary.onLeave
+                        ? (summary.signStatus || '请假')
+                        : '未成功'
         }`,
     );
 
@@ -144,7 +147,7 @@ async function main() {
 
     reportSummary(summary);
 
-    if (summary.error && !summary.signedSuccess && !summary.alreadySigned) {
+    if (summary.error && !summary.signedSuccess && !summary.alreadySigned && !summary.onLeave) {
         process.exitCode = 1;
     }
 }

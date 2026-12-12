@@ -285,10 +285,10 @@ export interface RecordStatus {
     leadUserId: string;
     signType: number;
     /**
-     * signStauts:
+     * signStatus:
      * 0 - 正常签到
      * 1 - ？
-     * 2 - ？
+     * 2 - 请假
      * 3 - 还未签到
      */
     signStatus: number;

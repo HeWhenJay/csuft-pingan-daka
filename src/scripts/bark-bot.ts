@@ -3,6 +3,8 @@ import axios from "axios";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import main, { MainEvents } from "./main.js";
+import { isLeaveRecordStatus } from "../index.js";
+import type { TaskDetails } from "../types.js";
 import { EventEmitter } from "node:events";
 
 type OpenIdState = {
@@ -70,6 +72,7 @@ async function run() {
     const openids = process.env.openid ? process.env.openid.split(",").map((s) => s.trim()).filter((s) => s.length > 0) : [];
     const events = new EventEmitter<MainEvents>();
     const states = new Map<string, OpenIdState>();
+    const taskDetails = new Map<string, TaskDetails>();
     let currentOpenid: string | null = null;
 
     events.on("start", (openid) => {
@@ -95,6 +98,7 @@ async function run() {
     });
 
     events.on("taskDetail", (openid, taskDetail) => {
+        taskDetails.set(openid, taskDetail);
         const state = states.get(openid) || { openid };
         state.taskName = taskDetail.taskName || state.taskName;
         states.set(openid, state);
@@ -113,6 +117,10 @@ async function run() {
         if (recordStatus.signStatus === 0) {
             state.result = "已签到";
             state.time = recordStatus.signTime || state.time;
+        }
+        else if (isLeaveRecordStatus(recordStatus, taskDetails.get(openid))) {
+            state.result = recordStatus.signStatusName?.trim() || "请假";
+            state.time = new Date().toLocaleString();
         }
         states.set(openid, state);
     });

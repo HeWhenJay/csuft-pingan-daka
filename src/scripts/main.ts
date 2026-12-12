@@ -1,5 +1,5 @@
 import EventEmitter from 'node:events';
-import unsafeDorm, { getDistance } from '../index.js';
+import unsafeDorm, { getDistance, isLeaveRecordStatus } from '../index.js';
 import type { AuthTokenResponse, RecordStatus, TaskDetails, TaskInfo } from '../types.js';
 
 export interface MainEvents {
@@ -17,7 +17,7 @@ export interface MainEvents {
     destroy: [];
 }
 
-export type OpenIdRunStatus = 'success' | 'skipped' | 'failure';
+export type OpenIdRunStatus = 'success' | 'leave' | 'skipped' | 'failure';
 
 export type OpenIdRunResult = {
     openid: string;
@@ -27,6 +27,7 @@ export type OpenIdRunResult = {
 
 export type MainLoopResult = {
     successCount: number;
+    leaveCount: number;
     skippedCount: number;
     failureCount: number;
     results: OpenIdRunResult[];
@@ -98,6 +99,7 @@ function isWithinUtc8SignTimeWindow(startTime: string, endTime: string): boolean
 function summarizeResults(results: OpenIdRunResult[]): MainLoopResult {
     return {
         successCount: results.filter((item) => item.status === 'success').length,
+        leaveCount: results.filter((item) => item.status === 'leave').length,
         skippedCount: results.filter((item) => item.status === 'skipped').length,
         failureCount: results.filter((item) => item.status === 'failure').length,
         results,
@@ -182,6 +184,18 @@ export default async function main(openids: string[], events: EventEmitter<MainE
                     openid,
                     status: 'success',
                     message: `服务端确认已签到：${recordStatus.signStatusName}`,
+                });
+                events.emit('finish', openid);
+                continue;
+            }
+
+            if (isLeaveRecordStatus(recordStatus, taskDetail)) {
+                const statusLabel = recordStatus.signStatusName?.trim() || '请假';
+                events.emit('log', `当前处于${statusLabel}状态，无需签到，继续下一个 openid（如果有）。\n`);
+                results.push({
+                    openid,
+                    status: 'leave',
+                    message: `服务端确认当前状态为${statusLabel}，无需签到`,
                 });
                 events.emit('finish', openid);
                 continue;

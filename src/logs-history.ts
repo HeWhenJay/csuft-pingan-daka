@@ -79,10 +79,59 @@ function formatShanghaiDate(date: Date): string {
     }).format(date);
 }
 
+const STAT_LINE_PATTERN = /自动签到统计：成功\s*(\d+)[，,]\s*(?:请假\s*(\d+)[，,]\s*)?跳过\s*(\d+)[，,]\s*失败\s*(\d+)/;
+
 function extractSummaryLine(raw: string): string {
     const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     const statLine = lines.find((line) => line.includes('自动签到统计：') || line.includes('已跳过') || line.includes('执行失败'));
     return redactLogText(statLine ?? lines[1] ?? lines[0] ?? '自动打卡记录');
+}
+
+function countLegacyLeaveFailures(raw: string): number {
+    const blocks = raw.split(/开始处理\s*openid:/).slice(1);
+    let count = 0;
+    for (const block of blocks) {
+        const hasLeaveStatus = /当前签到状态:\s*[^\r\n]*请假/.test(block);
+        const hasSignFailure = block.includes('尝试失败！') || block.includes('Failed to sign record');
+        if (hasLeaveStatus && hasSignFailure) {
+            count++;
+        }
+    }
+    return count;
+}
+
+function resolveLogOutcome(
+    raw: string,
+    rawResultLabel: '成功' | '失败' | '跳过',
+): { resultLabel: '成功' | '失败' | '跳过'; summary: string } {
+    const summary = extractSummaryLine(raw);
+    if (rawResultLabel !== '失败') {
+        return { resultLabel: rawResultLabel, summary };
+    }
+
+    const legacyLeaveFailures = countLegacyLeaveFailures(raw);
+    if (legacyLeaveFailures === 0) {
+        return { resultLabel: rawResultLabel, summary };
+    }
+
+    const statMatch = raw.match(STAT_LINE_PATTERN);
+    if (!statMatch) {
+        return { resultLabel: rawResultLabel, summary };
+    }
+
+    const successCount = Number(statMatch[1]);
+    const existingLeaveCount = statMatch[2] ? Number(statMatch[2]) : 0;
+    const skippedCount = Number(statMatch[3]);
+    const failureCount = Number(statMatch[4]);
+    const adjustedFailures = Math.max(0, failureCount - legacyLeaveFailures);
+    const totalLeaveCount = existingLeaveCount + Math.min(failureCount, legacyLeaveFailures);
+    const adjustedSummary = `自动签到统计：成功 ${successCount}，请假 ${totalLeaveCount}，跳过 ${skippedCount}，失败 ${adjustedFailures}。`;
+
+    if (adjustedFailures === 0 && (successCount > 0 || totalLeaveCount > 0)) {
+        return { resultLabel: '成功', summary: adjustedSummary };
+    }
+
+    return { resultLabel: rawResultLabel, summary: adjustedSummary };
 }
 
 export async function loadLogHistory(projectRoot: string, rangeDays = 90): Promise<LogHistoryResponse> {
@@ -134,22 +183,25 @@ export async function loadLogHistory(projectRoot: string, rangeDays = 90): Promi
 
         for (const item of parsedFiles) {
             const fullPath = path.join(logRoot, item.relPath);
+            let resultLabel = item.resultLabel;
             let summary = `${item.date} ${item.time} ${item.resultLabel}`;
             try {
                 const raw = await readFile(fullPath, 'utf8');
-                summary = extractSummaryLine(raw);
+                const resolved = resolveLogOutcome(raw, item.resultLabel);
+                resultLabel = resolved.resultLabel;
+                summary = resolved.summary;
             }
             catch {
                 // ignore individual unreadable file
             }
 
-            const result = mapResult(item.resultLabel);
+            const result = mapResult(resultLabel);
             const entry: LogEntrySummary = {
                 relPath: item.relPath,
                 date: item.date,
                 time: item.time,
                 result,
-                resultLabel: item.resultLabel,
+                resultLabel,
                 summary,
             };
             allEntries.push(entry);

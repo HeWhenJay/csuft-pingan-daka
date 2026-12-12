@@ -72,6 +72,7 @@ const initialSummary = {
     signStatus: null,
     signedSuccess: false,
     alreadySigned: false,
+    onLeave: false,
     account: null,
     task: null,
     error: null,
@@ -184,7 +185,7 @@ function createLog(message, tone = 'neutral') {
 
 function statusTone(summary) {
     if (summary.error) return 'error';
-    if (summary.signedSuccess || summary.alreadySigned) return 'success';
+    if (summary.signedSuccess || summary.alreadySigned || summary.onLeave) return 'success';
     if (summary.withinTimeWindow === false) return 'warning';
     return 'neutral';
 }
@@ -433,10 +434,13 @@ export default function App() {
     );
 
     const headline = useMemo(() => {
-        if (summary.signedSuccess) return '打卡成功';
-        if (summary.alreadySigned) return '今日已完成打卡';
+        if (summary.error) {
+            return (summary.signedSuccess || summary.alreadySigned || summary.onLeave) ? '部分账号打卡失败' : '打卡失败';
+        }
+        if (summary.signedSuccess) return summary.onLeave ? '打卡成功（含请假）' : '打卡成功';
+        if (summary.alreadySigned) return summary.onLeave ? '今日已完成（含请假）' : '今日已完成打卡';
+        if (summary.onLeave) return '已请假（无需打卡）';
         if (summary.withinTimeWindow === false) return '当前不在打卡时段';
-        if (summary.error) return '打卡失败';
         if (isRunning) return '正在执行打卡';
         if (isCapturing) return '正在精准监听 OpenID';
         return '系统就绪 · 等待执行';
@@ -934,17 +938,28 @@ export default function App() {
         source.addEventListener('signTimeInvalid', (event) => {
             const payload = JSON.parse(event.data);
             appendLog(payload.message, 'warning');
-            setSummary((cur) => ({ ...cur, withinTimeWindow: false, error: payload.message }));
+            setSummary((cur) => ({ ...cur, withinTimeWindow: false }));
         });
         source.addEventListener('recordStatus', (event) => {
             const payload = JSON.parse(event.data);
-            appendLog(`当前打卡状态：${payload.signStatusName}`);
-            setSummary((cur) => ({ ...cur, signStatus: payload.signStatusName, alreadySigned: payload.signStatus === 0 }));
+            const isOnLeave = Boolean(payload.isOnLeave);
+            appendLog(
+                isOnLeave
+                    ? `当前打卡状态：${payload.signStatusName || '请假'}（无需签到）`
+                    : `当前打卡状态：${payload.signStatusName}`,
+                isOnLeave ? 'success' : 'neutral',
+            );
+            setSummary((cur) => ({
+                ...cur,
+                signStatus: payload.signStatusName,
+                alreadySigned: cur.alreadySigned || payload.signStatus === 0,
+                onLeave: cur.onLeave || isOnLeave,
+            }));
         });
         source.addEventListener('signRecordResponse', (event) => {
             const payload = JSON.parse(event.data);
             appendLog(payload.signedSuccess ? '打卡提交成功。' : '打卡提交失败。', payload.signedSuccess ? 'success' : 'warning');
-            setSummary((cur) => ({ ...cur, signedSuccess: payload.signedSuccess }));
+            setSummary((cur) => ({ ...cur, signedSuccess: cur.signedSuccess || payload.signedSuccess }));
         });
         source.addEventListener('error', (event) => {
             if (!event.data) return;
@@ -956,7 +971,15 @@ export default function App() {
             const payload = JSON.parse(event.data);
             setSummary(payload);
             setIsRunning(false);
-            appendLog(payload.error ?? (payload.signedSuccess ? '本次打卡已完成。' : '本次任务已结束。'), payload.error ? 'error' : 'success');
+            const doneMessage = payload.error
+                ?? (payload.signedSuccess
+                    ? (payload.onLeave ? '本次打卡已完成（含请假账号）。' : '本次打卡已完成。')
+                    : payload.alreadySigned
+                        ? (payload.onLeave ? '今日已完成打卡（含请假账号）。' : '今日已完成打卡。')
+                        : payload.onLeave
+                            ? '当前处于请假状态，无需签到。'
+                            : '本次任务已结束。');
+            appendLog(doneMessage, payload.error ? 'error' : 'success');
             source.close();
             refreshLogHistory();
         });
@@ -1504,11 +1527,15 @@ export default function App() {
                         <div>
                             <span>执行结果</span>
                             <strong>
-                                {summary.signedSuccess
-                                    ? '打卡成功'
-                                    : summary.alreadySigned
-                                        ? '今日已打卡'
-                                        : summary.error ? '打卡失败' : '尚未开始'}
+                                {summary.error
+                                    ? ((summary.signedSuccess || summary.alreadySigned || summary.onLeave) ? '部分失败' : '打卡失败')
+                                    : summary.signedSuccess
+                                        ? (summary.onLeave ? '打卡成功（含请假）' : '打卡成功')
+                                        : summary.alreadySigned
+                                            ? (summary.onLeave ? '今日已打卡（含请假）' : '今日已打卡')
+                                            : summary.onLeave
+                                                ? (summary.signStatus || '请假')
+                                                : '尚未开始'}
                             </strong>
                         </div>
                     </div>

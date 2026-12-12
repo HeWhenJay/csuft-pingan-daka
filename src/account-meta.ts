@@ -13,6 +13,7 @@ export type AccountVerifySnapshot = {
     taskName?: string;
     signStatusName?: string;
     alreadySigned?: boolean;
+    isOnLeave?: boolean;
     signStartTime?: string;
     signEndTime?: string;
     error?: string | null;

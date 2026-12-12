@@ -17,7 +17,10 @@ import { ensureScheduleLogDir, writeScheduleLog, type ScheduleLogResult } from '
 const RUNNER_LOCK_PATH = path.join(process.cwd(), '.codex-tools', 'schedule-runner.lock');
 const STALE_LOCK_AGE_MS = 30 * 60 * 1000;
 
-function buildResultMessage(successCount: number, skippedCount: number, failureCount: number) {
+function buildResultMessage(successCount: number, leaveCount: number, skippedCount: number, failureCount: number) {
+    if (leaveCount > 0) {
+        return `自动签到统计：成功 ${successCount}，请假 ${leaveCount}，跳过 ${skippedCount}，失败 ${failureCount}。`;
+    }
     return `自动签到统计：成功 ${successCount}，跳过 ${skippedCount}，失败 ${failureCount}。`;
 }
 
@@ -146,7 +149,12 @@ async function runScheduledSignInUnlocked() {
         await saveScheduleConfig(started);
 
         const summary = await mainLoop();
-        const summaryMessage = buildResultMessage(summary.successCount, summary.skippedCount, summary.failureCount);
+        const summaryMessage = buildResultMessage(
+            summary.successCount,
+            summary.leaveCount,
+            summary.skippedCount,
+            summary.failureCount,
+        );
 
         if (summary.failureCount > 0) {
             const failure = {
@@ -161,7 +169,7 @@ async function runScheduledSignInUnlocked() {
             return;
         }
 
-        if (summary.successCount > 0) {
+        if (summary.successCount > 0 || summary.leaveCount > 0) {
             const success = {
                 ...started,
                 lastSuccessDate: today,
