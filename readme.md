@@ -22,11 +22,21 @@
 
 ## 实机演示与界面预览
 
-![CSUFT 平安打卡控制台 v2.0 实机演示（含实机微信抓包闭环）](./docs/demo-console.gif)
+![CSUFT 平安打卡控制台 v2.0 实机演示（含微信小窗点击登录与完整抓包闭环）](./docs/demo-console.gif)
 
-- 🎬 **高清无损录屏**：点击查看 [docs/demo-console.mp4](./docs/demo-console.mp4)（完整演示新版双栏布局、主题切换、90 天全宽热力图与日志抽屉、iPhone 扫码、文本提取以及**实机微信小程序 OpenID 捕获成功全流程**）
-- 🔒 **实机端到端抓包验证实测图**：已完成 macOS + 桌面微信实机端到端验证（`getOpenidByJsCode` 精准命中、非目标流量自动链式透传上级代理 `21` 次、退出立即还原 HTTP/HTTPS/SOCKS5 系统代理、只读探活 `1096ms` 通过），详见下方实测对比图（已严格打码脱敏）。
+- 🎬 **高清无损实机直录**：点击查看 [docs/demo-console.mp4](./docs/demo-console.mp4)（一镜到底实录：点击「开始本机捕获」→ AI 光标跨窗 OCR 定位并点击桌面微信小程序「点击登录」→ 实机命中 `getOpenidByJsCode` 捕获 OpenID → 自动还原系统代理并完成只读校验，全程关键信息已严格打码脱敏）
+- 🔒 **实机端到端抓包验证实测图**：已完成 macOS + 桌面微信实机端到端验证（`getOpenidByJsCode` 精准命中、非目标流量自动链式透传上级代理、退出立即还原 HTTP/HTTPS/SOCKS5 系统代理、只读探活通过），详见下方实测对比图（已严格打码脱敏）。
 - 👀 **安全体验模式**：启动控制台后访问 `http://127.0.0.1:3001/?demo=1` 即可进入**脱敏演示预览模式**——该模式完全使用合成模拟数据，不读取本地 `.env` 与真实日志，方便新用户安全体验或录屏分享。
+
+> [!TIP]
+> **关于本演示视频的录制工具 — [Better Quiet Computer Use](https://github.com/HeWhenJay/better-quiet-computer-use)**
+>
+> 上方实机抓包演示视频**全程由作者自研的开源项目 [HeWhenJay/better-quiet-computer-use](https://github.com/HeWhenJay/better-quiet-computer-use) 完成操控与录制**（画面中可见的蓝色 AI 光标、跨窗轨迹拖尾、OCR 目标框选与操作状态胶囊均为该项目原生实时渲染，全程实现 `AI Focus Stolen: 0` 与 `Mouse Hijack: 0 px`）。
+>
+> **Better Quiet Computer Use** 是一套面向所有 MCP 宿主（Claude Code、Cursor、Codex、Windsurf、Cline、Antigravity 等）的**跨平台（macOS & Windows 10/11）零打扰静默 Computer Use MCP 套件**：
+> - **零抢焦点 & 零物理鼠标劫持**：后台原生控件读写与点击、平滑滚轮翻页、按住拖拽及本地离线 OCR（macOS Apple Vision / Windows WinRT OCR），全程不打断用户当前前台工作；
+> - **虚拟屏 / 离屏安全沙盒与多窗实况画中画**：在无共享边虚拟显示器（macOS）或屏外沙盒（Windows）静默运行有头浏览器与桌面应用，并配备 Codex 风格多窗口实时画中画与原生 AI 视觉光标；
+> - **完整工具生态**：支持免扩展接管日常浏览器、按需 VM/沙盒强隔离、跨平台 Gemini 网页静默控制，以及统一 CLI 与零依赖 Python / TypeScript SDK。
 
 <details>
 <summary><strong>点击展开 5 张脱敏实测与界面截图（含实机微信捕获对比图 / 总览 / 热力图与日志抽屉 / iPhone 扫码 / 深色定时任务）</strong></summary>
