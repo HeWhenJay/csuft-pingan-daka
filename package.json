@@ -1,0 +1,51 @@
+{
+  "name": "pingan-checkin-mobile",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint src",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:e2e": "playwright test",
+    "preview": "vite preview",
+    "cap:sync": "npm run build && cap sync android",
+    "android:doctor": "node scripts/check-android-env.mjs",
+    "android:build": "powershell -ExecutionPolicy Bypass -File scripts/build-debug-apk.ps1",
+    "android:release": "powershell -ExecutionPolicy Bypass -File scripts/build-release-apk.ps1",
+    "android:install": "powershell -ExecutionPolicy Bypass -File scripts/install-debug-apk.ps1",
+    "android:open-apk": "powershell -ExecutionPolicy Bypass -File scripts/open-apk-folder.ps1",
+    "android:open-release-apk": "powershell -ExecutionPolicy Bypass -File scripts/open-release-apk-folder.ps1"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.4.1",
+    "@capacitor/cli": "^8.4.1",
+    "@capacitor/core": "^8.4.1",
+    "axios": "^1.18.1",
+    "blueimp-md5": "^2.19.0",
+    "lucide-react": "0.468.0",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.61.1",
+    "@tailwindcss/vite": "^4.3.1",
+    "@testing-library/jest-dom": "^7.0.0",
+    "@testing-library/react": "^16.3.2",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^24.13.2",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.2",
+    "@vitest/coverage-v8": "^4.1.10",
+    "jsdom": "^29.1.1",
+    "oxlint": "^1.69.0",
+    "tailwindcss": "^4.3.1",
+    "typescript": "~6.0.2",
+    "vite": "^8.1.0",
+    "vitest": "^4.1.10"
+  }
+}
