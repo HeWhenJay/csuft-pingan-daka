@@ -1,0 +1,31 @@
+appId: com.safe-dorm.app
+productName: CSUFT-Safe-Checkin
+copyright: 仅供学习研究使用，请勿用于违反学校规定
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+win:
+  icon: build/icon.ico
+  target:
+    - target: dir
+      arch: [x64]
+extraResources:
+  - from: dist/preload/
+    to: preload/
+    filter:
+      - '**/*'
+  - from: dist/renderer/
+    to: renderer/
+    filter:
+      - '**/*'
+  - from: resources/
+    to: resources/
+    filter:
+      - '**/*'
+  - from: tools/mitm/
+    to: tools/mitm/
+    filter:
+      - '**/*'

@@ -1,0 +1,7 @@
+/nologo
+/target:winexe
+/win32icon:..\build\icon.ico
+/out:launcher.exe
+/reference:System.Windows.Forms.dll
+/reference:System.dll
+launcher.cs

@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1a1a2e"/>
+      <stop offset="100%" stop-color="#16213e"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="check" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22c55e"/>
+      <stop offset="100%" stop-color="#16a34a"/>
+    </linearGradient>
+    <filter id="glow">
+      <feGaussianBlur stdDeviation="3" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Background circle -->
+  <circle cx="128" cy="128" r="124" fill="url(#bg)" stroke="#1e3a5f" stroke-width="4"/>
+
+  <!-- Subtle ring -->
+  <circle cx="128" cy="128" r="118" fill="none" stroke="#3b82f6" stroke-width="1" opacity="0.15"/>
+
+  <!-- Shield shape -->
+  <path d="M128 40 L198 68 L198 138 C198 178 168 212 128 228 C88 212 58 178 58 138 L58 68 Z"
+        fill="url(#shield)" opacity="0.95" filter="url(#glow)"/>
+
+  <!-- Shield inner highlight -->
+  <path d="M128 52 L186 76 L186 136 C186 170 160 198 128 212 C96 198 70 170 70 136 L70 76 Z"
+        fill="none" stroke="#60a5fa" stroke-width="1.5" opacity="0.4"/>
+
+  <!-- Checkmark -->
+  <path d="M104 130 L120 148 L156 108"
+        fill="none" stroke="url(#check)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"
+        filter="url(#glow)"/>
+
+  <!-- Small dot/location indicator at top of shield -->
+  <circle cx="128" cy="72" r="6" fill="#60a5fa" opacity="0.8"/>
+
+  <!-- Corner accents -->
+  <circle cx="48" cy="48" r="3" fill="#3b82f6" opacity="0.3"/>
+  <circle cx="208" cy="48" r="3" fill="#3b82f6" opacity="0.3"/>
+  <circle cx="48" cy="208" r="3" fill="#3b82f6" opacity="0.3"/>
+  <circle cx="208" cy="208" r="3" fill="#3b82f6" opacity="0.3"/>
+</svg>
