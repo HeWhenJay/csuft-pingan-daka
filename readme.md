@@ -218,3 +218,8 @@ npm test
 本仓库仅供个人学习与研究交流使用，请遵守适用法律法规及学校相关规定，使用者需自行承担使用本项目的一切后果与责任。
 
 项目基于 [MIT License](./LICENSE) 开源。
+
+
+## Windows / Android 双端客户端
+
+除原有 Web 控制台外，独立双端客户端源码、构建说明和下载指引见 [clients/README.md](./clients/README.md)。
