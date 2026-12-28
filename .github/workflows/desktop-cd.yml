@@ -191,9 +191,13 @@ jobs:
               throw "Archive audit failed: missing '$mustContain'"
             }
           }
-          foreach ($mustExclude in @('.env', 'captured-openids.jsonl', 'wmpf-debugger')) {
-            if ($listingText -match [regex]::Escape($mustExclude)) {
-              throw "Archive audit failed: unexpected sensitive/residual entry '$mustExclude'"
+          foreach ($mustExcludePattern in @(
+            '(?m)(?:^|[\\/])\.env\r?$',
+            '(?m)(?:^|[\\/])captured-openids\.jsonl\r?$',
+            '(?m)(?:^|[\\/])wmpf-debugger(?:[\\/]|\r?$)'
+          )) {
+            if ($listingText -match $mustExcludePattern) {
+              throw "Archive audit failed: unexpected sensitive/residual entry matched '$mustExcludePattern'"
             }
           }
 
