@@ -224,6 +224,10 @@ npm test
 | [`android`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/android) | **React + Capacitor Android 客户端** | 手机端单账号/批量手动签到与状态检查（不含抓包与后台定时，可配合 `main` 抓包拿到 OpenID 后使用） |
 | [`desktop-electron`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/desktop-electron) | **Windows Electron 便携桌面端** | 社区衍生桌面窗口客户端（托盘常驻 + 外置 mitmproxy 抓包） |
 
+> **Release 与 Tag 规范（CI/CD）**：
+> - `v*`（如 `v2.0.0`）：由 `main` 分支触发 `Main Console CD`，自动发布跨平台预构建压缩包与 `SHA256SUMS.txt` 并更新 **Latest Release**；
+> - `android-v*` / `desktop-v*`：由对应独立分支自动构建并发布独立 Release（显式设置 `--latest=false`，不覆盖主线 Latest）；亦可在 GitHub Actions 中通过 `main` 分支的 `Client Branches CD Dispatch` 手动触发构建或补传产物。
+
 ---
 
 ## 使用与许可

@@ -1,0 +1,583 @@
+name: Client Branches CD Dispatch
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Client branch to build and release'
+        required: true
+        type: choice
+        options:
+          - android
+          - desktop-electron
+      tag:
+        description: 'Release tag (android-vX.Y.Z or desktop-vX.Y.Z)'
+        required: true
+        type: string
+      ref:
+        description: 'Branch or tag to checkout (defaults to android or desktop-electron)'
+        required: false
+        type: string
+        default: ''
+      prerelease:
+        description: 'Mark release as pre-release (always --latest=false)'
+        required: false
+        type: boolean
+        default: false
+      mode:
+        description: 'Release mode'
+        required: false
+        type: choice
+        options:
+          - release
+          - reupload
+        default: release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clients-cd-${{ inputs.target }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate Dispatch Inputs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      target: ${{ steps.check.outputs.target }}
+      tag: ${{ steps.check.outputs.tag }}
+      checkout_ref: ${{ steps.check.outputs.checkout_ref }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+      mode: ${{ steps.check.outputs.mode }}
+    steps:
+      - name: Validate target, tag and ref whitelist
+        id: check
+        env:
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          if [ "$INPUT_TARGET" = "android" ]; then
+            if ! [[ "$INPUT_TAG" =~ ^android-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid Android tag '$INPUT_TAG'. Expected: android-vX.Y.Z"
+              exit 1
+            fi
+            CHECKOUT_REF="${INPUT_REF:-android}"
+            if [ "$CHECKOUT_REF" != "android" ] && ! [[ "$CHECKOUT_REF" =~ ^android-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid Android checkout ref '$CHECKOUT_REF'. Allowed: 'android' or 'android-vX.Y.Z' tag."
+              exit 1
+            fi
+          elif [ "$INPUT_TARGET" = "desktop-electron" ]; then
+            if ! [[ "$INPUT_TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid Desktop tag '$INPUT_TAG'. Expected: desktop-vX.Y.Z"
+              exit 1
+            fi
+            CHECKOUT_REF="${INPUT_REF:-desktop-electron}"
+            if [ "$CHECKOUT_REF" != "desktop-electron" ] && ! [[ "$CHECKOUT_REF" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid Desktop checkout ref '$CHECKOUT_REF'. Allowed: 'desktop-electron' or 'desktop-vX.Y.Z' tag."
+              exit 1
+            fi
+          else
+            echo "::error::Unsupported target '$INPUT_TARGET'"
+            exit 1
+          fi
+
+          if [ "$INPUT_MODE" != "release" ] && [ "$INPUT_MODE" != "reupload" ]; then
+            echo "::error::Invalid mode '$INPUT_MODE'"
+            exit 1
+          fi
+
+          {
+            echo "target=$INPUT_TARGET"
+            echo "tag=$INPUT_TAG"
+            echo "checkout_ref=$CHECKOUT_REF"
+            echo "prerelease=${INPUT_PRERELEASE:-false}"
+            echo "mode=${INPUT_MODE:-release}"
+          } >> "$GITHUB_OUTPUT"
+
+  build-android:
+    name: Build Android (${{ needs.validate.outputs.tag }})
+    needs: validate
+    if: needs.validate.outputs.target == 'android'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      signing_mode: ${{ steps.apk.outputs.signing_mode }}
+      is_prerelease: ${{ steps.apk.outputs.is_prerelease }}
+      commit_sha: ${{ steps.gitsha.outputs.sha }}
+    steps:
+      - name: Checkout android branch/ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.checkout_ref }}
+
+      - name: Record checked-out commit SHA
+        id: gitsha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies & run checks
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test
+          npm run cap:sync
+          test -x android/gradlew || (echo "android/gradlew is missing executable (+x) bit" && exit 1)
+
+      - name: Build Android APK (Release if Secrets configured, else Debug)
+        id: apk
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          INPUT_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          command -v zip >/dev/null 2>&1 || { echo "::error::zip command not found"; exit 1; }
+          cleanup() {
+            rm -f android/release.keystore android/keystore.properties
+          }
+          trap cleanup EXIT
+
+          rm -rf release-dist
+          mkdir -p release-dist
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "Release signing secrets detected; building signed release APK..."
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n' | base64 -d > android/release.keystore
+            python3 - <<'PY'
+          import os
+
+          def escape_prop(val: str) -> str:
+              out = []
+              for i, ch in enumerate(val):
+                  if ch == '\\':
+                      out.append('\\\\')
+                  elif ch == '\n':
+                      out.append('\\n')
+                  elif ch == '\r':
+                      out.append('\\r')
+                  elif ch == '\t':
+                      out.append('\\t')
+                  elif ch in (':', '=', '#', '!'):
+                      out.append('\\' + ch)
+                  elif ch == ' ' and i == 0:
+                      out.append('\\ ')
+                  else:
+                      out.append(ch)
+              return ''.join(out)
+
+          lines = [
+              f"storeFile={escape_prop('release.keystore')}",
+              f"storePassword={escape_prop(os.environ['KEYSTORE_PASS'])}",
+              f"keyAlias={escape_prop(os.environ['KEY_ALIAS'])}",
+              f"keyPassword={escape_prop(os.environ['KEY_PASS'])}",
+          ]
+          with open('android/keystore.properties', 'w', encoding='utf-8') as f:
+              f.write('\n'.join(lines) + '\n')
+          PY
+            test -s android/release.keystore
+            test -s android/keystore.properties
+            test -r android/keystore.properties
+
+            ./android/gradlew -p android assembleRelease
+            APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+            test -s "$APK_SRC"
+
+            OUT_APK="pingan-checkin-Android-${TAG}.apk"
+            OUT_ZIP="pingan-checkin-Android-${TAG}.zip"
+            cp "$APK_SRC" "release-dist/${OUT_APK}"
+            zip -j "release-dist/${OUT_ZIP}" "release-dist/${OUT_APK}"
+
+            echo "signing_mode=release" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=${INPUT_PRERELEASE:-false}" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release signing secrets not configured; falling back to debug APK..."
+            ./android/gradlew -p android assembleDebug
+            APK_SRC="android/app/build/outputs/apk/debug/app-debug.apk"
+            test -s "$APK_SRC"
+
+            OUT_APK="pingan-checkin-Android-${TAG}-debug.apk"
+            OUT_ZIP="pingan-checkin-Android-${TAG}-debug.zip"
+            cp "$APK_SRC" "release-dist/${OUT_APK}"
+            zip -j "release-dist/${OUT_ZIP}" "release-dist/${OUT_APK}"
+
+            echo "signing_mode=debug" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cleanup keystore files (defense-in-depth)
+        if: always()
+        run: rm -f android/release.keystore android/keystore.properties
+
+      - name: Generate SHA256SUMS.txt & release notes
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          SIGNING_MODE: ${{ steps.apk.outputs.signing_mode }}
+        run: |
+          set -euo pipefail
+          cd release-dist
+          sha256sum *.apk *.zip > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+          if [ "$SIGNING_MODE" = "debug" ]; then
+            cat > release-notes.md <<EOF
+          ## 平安打卡 Android 客户端 ${TAG}（CI 调试签名测试版）
+
+          > **重要提示**
+          > - 本安装包由 GitHub Actions CI 自动构建，当前使用 **调试签名（Debug Keystore）** 并标记为 Pre-release 测试版。
+          > - 待仓库配置 \`ANDROID_KEYSTORE_BASE64\` / \`ANDROID_KEYSTORE_PASSWORD\` / \`ANDROID_KEY_ALIAS\` / \`ANDROID_KEY_PASSWORD\` 4 个 Secrets 后，将自动切换为正式签名版。
+          > - 若手机上此前安装过旧版或第三方构建的 APK，由于签名指纹不同会提示安装冲突，**请先卸载旧版后再安装**。
+
+          - **分支定位**：\`android\` 独立客户端分支（不会抢占 \`main\` 主线的 Latest Release 指针）。
+          - **校验清单**：请对照 \`SHA256SUMS.txt\` 核对 APK / ZIP 完整性。
+          EOF
+          else
+            cat > release-notes.md <<EOF
+          ## 平安打卡 Android 客户端 ${TAG}
+
+          - **分支定位**：\`android\` 独立客户端分支（正式签名版，不会抢占 \`main\` 主线的 Latest Release 指针）。
+          - **安装提示**：若此前安装过旧 Fork 或调试签名版本，因签名指纹不同，首次升级需先卸载旧包再安装。
+          - **校验清单**：请对照 \`SHA256SUMS.txt\` 核对 APK / ZIP 完整性。
+          EOF
+          fi
+
+      - name: Upload Android build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-dist
+          path: release-dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-android:
+    name: Publish Android Release (${{ needs.validate.outputs.tag }})
+    needs: [validate, build-android]
+    if: needs.validate.outputs.target == 'android'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Android build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-release-dist
+          path: release-dist
+
+      - name: Publish Android GitHub Release (never Latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          MODE: ${{ needs.validate.outputs.mode }}
+          IS_PRERELEASE: ${{ needs.build-android.outputs.is_prerelease }}
+          SIGNING_MODE: ${{ needs.build-android.outputs.signing_mode }}
+          COMMIT_SHA: ${{ needs.build-android.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(release-dist/*.apk release-dist/*.zip release-dist/SHA256SUMS.txt)
+
+          set +e
+          VIEW_ERR="$(gh release view "$TAG" 2>&1 >/dev/null)"
+          VIEW_RC=$?
+          set -e
+          if [ "$VIEW_RC" -eq 0 ]; then
+            echo "Release $TAG already exists; uploading assets with --clobber..."
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          elif printf '%s' "$VIEW_ERR" | grep -qiE 'release not found|not found|HTTP 404'; then
+            if [ "$MODE" = "reupload" ]; then
+              echo "::error::Mode is 'reupload' but release '$TAG' does not exist."
+              exit 1
+            fi
+
+            set +e
+            TAG_ERR="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>&1 >/dev/null)"
+            TAG_RC=$?
+            set -e
+            TARGET_ARGS=()
+            if [ "$TAG_RC" -eq 0 ]; then
+              :
+            elif printf '%s' "$TAG_ERR" | grep -qiE 'Not Found|HTTP 404|404'; then
+              TARGET_ARGS=(--target "$COMMIT_SHA")
+            else
+              echo "::error::gh api tag check failed unexpectedly (rc=$TAG_RC): $TAG_ERR"
+              exit 1
+            fi
+
+            PRERELEASE_ARGS=(--latest=false)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              PRERELEASE_ARGS=(--prerelease --latest=false)
+            fi
+
+            TITLE="平安打卡 Android 客户端 ${TAG}"
+            if [ "$SIGNING_MODE" = "debug" ]; then
+              TITLE="${TITLE} (Debug Build)"
+            fi
+
+            gh release create "$TAG" \
+              "${TARGET_ARGS[@]}" \
+              "${PRERELEASE_ARGS[@]}" \
+              --title "$TITLE" \
+              --notes-file release-dist/release-notes.md \
+              "${ASSETS[@]}"
+          else
+            echo "::error::gh release view failed unexpectedly (rc=$VIEW_RC): $VIEW_ERR"
+            exit 1
+          fi
+
+  build-desktop:
+    name: Build Desktop Electron (${{ needs.validate.outputs.tag }})
+    needs: validate
+    if: needs.validate.outputs.target == 'desktop-electron'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      commit_sha: ${{ steps.gitsha.outputs.sha }}
+    env:
+      MITMPROXY_VERSION: '12.3.2'
+      MITMPROXY_URL: 'https://downloads.mitmproxy.org/12.3.2/mitmproxy-12.3.2-windows-x86_64.zip'
+      MITMPROXY_SHA256: '7c0df697f90f2205b506ce35615cab37573ea689ae2d6bcafd332e8754cd228f'
+    steps:
+      - name: Checkout desktop-electron branch/ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.checkout_ref }}
+
+      - name: Record checked-out commit SHA
+        id: gitsha
+        shell: pwsh
+        run: |
+          $sha = (git rev-parse HEAD).Trim()
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "sha=$sha"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies, typecheck, test & build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Download & verify official mitmproxy Windows portable binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zipPath = Join-Path $env:RUNNER_TEMP "mitmproxy-$env:MITMPROXY_VERSION-windows-x86_64.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "mitmproxy-extract"
+          $binDir = Join-Path $PWD "tools\mitmproxy\bin"
+
+          if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+
+          Write-Host "Downloading mitmproxy $env:MITMPROXY_VERSION from $env:MITMPROXY_URL"
+          Invoke-WebRequest -Uri $env:MITMPROXY_URL -OutFile $zipPath -UseBasicParsing
+
+          $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $env:MITMPROXY_SHA256) {
+            throw "mitmproxy SHA-256 mismatch! Expected: $env:MITMPROXY_SHA256, Actual: $actualHash"
+          }
+          Write-Host "SHA-256 verified: $actualHash"
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $fullExtractRoot = [System.IO.Path]::GetFullPath($extractDir)
+            foreach ($entry in $zip.Entries) {
+              $destPath = [System.IO.Path]::GetFullPath((Join-Path $fullExtractRoot $entry.FullName))
+              if (-not $destPath.StartsWith($fullExtractRoot + [System.IO.Path]::DirectorySeparatorChar) -and $destPath -ne $fullExtractRoot) {
+                throw "Zip Slip detected: $($entry.FullName)"
+              }
+            }
+          } finally {
+            $zip.Dispose()
+          }
+
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+          foreach ($exeName in @('mitmdump.exe', 'mitmweb.exe')) {
+            $foundFiles = @(Get-ChildItem -Path $extractDir -Filter $exeName -File -Recurse)
+            if ($foundFiles.Count -ne 1) {
+              throw "Expected exactly 1 '$exeName' in mitmproxy archive, found $($foundFiles.Count)"
+            }
+            $found = $foundFiles[0]
+            $destExe = Join-Path $binDir $exeName
+            Copy-Item -Path $found.FullName -Destination $destExe -Force
+            $size = (Get-Item $destExe).Length
+            if ($size -lt 1048576) {
+              throw "Binary '$destExe' is unexpectedly small ($size bytes)"
+            }
+            Write-Host "Prepared $destExe ($size bytes)"
+          }
+
+      - name: Build launcher, Electron package & 7z archive
+        shell: pwsh
+        env:
+          CSUFT_REQUIRE_MITMPROXY: '1'
+        run: npm run pack
+
+      - name: Audit archive and generate SHA256SUMS.txt & release notes
+        shell: pwsh
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archiveName = 'CSUFT-Safe-Checkin-Complete-Package.7z'
+          $archivePath = Join-Path $PWD "release\$archiveName"
+          if (-not (Test-Path $archivePath)) {
+            throw "Expected archive not found: $archivePath"
+          }
+
+          $listing = & 7z l $archivePath
+          if ($LASTEXITCODE -ne 0) {
+            throw "7z listing failed with exit code $LASTEXITCODE"
+          }
+          $listingText = $listing -join "`n"
+          foreach ($mustContain in @(
+            'CSUFT-Safe-Checkin.exe',
+            'Instructions.txt',
+            'openid-capture-addon.py',
+            'mitmdump.exe',
+            'mitmweb.exe'
+          )) {
+            if ($listingText -notmatch [regex]::Escape($mustContain)) {
+              throw "Archive audit failed: missing '$mustContain'"
+            }
+          }
+          foreach ($mustExclude in @('.env', 'captured-openids.jsonl', 'wmpf-debugger')) {
+            if ($listingText -match [regex]::Escape($mustExclude)) {
+              throw "Archive audit failed: unexpected sensitive/residual entry '$mustExclude'"
+            }
+          }
+
+          $hash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $shaPath = Join-Path $PWD 'release\SHA256SUMS.txt'
+          [System.IO.File]::WriteAllText($shaPath, "$hash  $archiveName`n", [System.Text.UTF8Encoding]::new($false))
+          Get-Content $shaPath
+
+          $notes = @"
+          ## CSUFT 平安打卡 Windows Electron 桌面客户端 $env:TAG
+
+          - **分支定位**：``desktop-electron`` 社区衍生 Windows 桌面客户端（不会抢占 ``main`` 主线的 Latest Release 指针）。
+          - **内置抓包环境**：已集成官方 ``mitmproxy $env:MITMPROXY_VERSION``（``mitmdump.exe`` / ``mitmweb.exe``，下载阶段已通过 SHA-256 校验），且已内置仅拦截 ``simp.csuft.edu.cn`` / ``mitm.it`` 与系统代理自动还原修复。
+          - **使用方法**：完整解压 ``CSUFT-Safe-Checkin-Complete-Package.7z`` 后双击根目录 ``CSUFT-Safe-Checkin.exe``（请勿单独移动 exe）。
+          - **校验清单**：请对照 ``SHA256SUMS.txt`` 核对压缩包完整性。
+          "@
+          $notesPath = Join-Path $PWD 'release\release-notes.md'
+          [System.IO.File]::WriteAllText($notesPath, $notes, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Upload Desktop build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-release-dist
+          path: |
+            release/CSUFT-Safe-Checkin-Complete-Package.7z
+            release/SHA256SUMS.txt
+            release/release-notes.md
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-desktop:
+    name: Publish Desktop Release (${{ needs.validate.outputs.tag }})
+    needs: [validate, build-desktop]
+    if: needs.validate.outputs.target == 'desktop-electron'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Desktop build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-release-dist
+          path: release-dist
+
+      - name: Publish Desktop GitHub Release (never Latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          MODE: ${{ needs.validate.outputs.mode }}
+          IS_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+          COMMIT_SHA: ${{ needs.build-desktop.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          ASSETS=(
+            "release-dist/CSUFT-Safe-Checkin-Complete-Package.7z"
+            "release-dist/SHA256SUMS.txt"
+          )
+
+          set +e
+          VIEW_ERR="$(gh release view "$TAG" 2>&1 >/dev/null)"
+          VIEW_RC=$?
+          set -e
+          if [ "$VIEW_RC" -eq 0 ]; then
+            echo "Release $TAG already exists; uploading assets with --clobber..."
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          elif printf '%s' "$VIEW_ERR" | grep -qiE 'release not found|not found|HTTP 404'; then
+            if [ "$MODE" = "reupload" ]; then
+              echo "::error::Mode is 'reupload' but release '$TAG' does not exist."
+              exit 1
+            fi
+
+            set +e
+            TAG_ERR="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>&1 >/dev/null)"
+            TAG_RC=$?
+            set -e
+            TARGET_ARGS=()
+            if [ "$TAG_RC" -eq 0 ]; then
+              :
+            elif printf '%s' "$TAG_ERR" | grep -qiE 'Not Found|HTTP 404|404'; then
+              TARGET_ARGS=(--target "$COMMIT_SHA")
+            else
+              echo "::error::gh api tag check failed unexpectedly (rc=$TAG_RC): $TAG_ERR"
+              exit 1
+            fi
+
+            PRERELEASE_ARGS=(--latest=false)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              PRERELEASE_ARGS=(--prerelease --latest=false)
+            fi
+
+            gh release create "$TAG" \
+              "${TARGET_ARGS[@]}" \
+              "${PRERELEASE_ARGS[@]}" \
+              --title "CSUFT 平安打卡 Windows 桌面端 ${TAG}" \
+              --notes-file release-dist/release-notes.md \
+              "${ASSETS[@]}"
+          else
+            echo "::error::gh release view failed unexpectedly (rc=$VIEW_RC): $VIEW_ERR"
+            exit 1
+          fi

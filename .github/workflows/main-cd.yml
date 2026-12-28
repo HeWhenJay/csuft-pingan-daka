@@ -1,0 +1,229 @@
+name: Main Console CD
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.0.0; defaults to v<package.json version>)'
+        required: false
+        type: string
+        default: ''
+      prerelease:
+        description: 'Mark release as pre-release (will not update Latest)'
+        required: false
+        type: boolean
+        default: false
+      mode:
+        description: 'Release mode'
+        required: false
+        type: choice
+        options:
+          - release
+          - reupload
+        default: release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-cd-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build, Test & Package Main Console
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      mode: ${{ steps.meta.outputs.mode }}
+      expected_bundle: ${{ steps.meta.outputs.expected_bundle }}
+      commit_sha: ${{ github.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          EXPECTED_BUNDLE="csuft-pingan-daka-v${PKG_VERSION}-prebuilt"
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+            IS_PRERELEASE="false"
+            MODE="release"
+          else
+            if [ -n "$INPUT_TAG" ]; then
+              TAG="$INPUT_TAG"
+            else
+              TAG="v${PKG_VERSION}"
+            fi
+            IS_PRERELEASE="${INPUT_PRERELEASE:-false}"
+            MODE="${INPUT_MODE:-release}"
+          fi
+
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid main release tag '$TAG'. Expected format: vX.Y.Z or vX.Y.Z-prerelease"
+            exit 1
+          fi
+
+          if [ "$MODE" != "release" ] && [ "$MODE" != "reupload" ]; then
+            echo "::error::Invalid mode '$MODE'"
+            exit 1
+          fi
+
+          if [ "$TAG" != "v${PKG_VERSION}" ]; then
+            echo "::warning::Release tag '$TAG' differs from package.json version 'v${PKG_VERSION}'. Packaged files use '${EXPECTED_BUNDLE}.*'."
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "is_prerelease=$IS_PRERELEASE"
+            echo "mode=$MODE"
+            echo "expected_bundle=$EXPECTED_BUNDLE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: $TAG (prerelease=$IS_PRERELEASE, mode=$MODE)"
+
+      - name: Install root & web dependencies
+        run: |
+          npm ci --ignore-scripts
+          npm --prefix web ci --ignore-scripts
+
+      - name: Build backend & run unit tests
+        run: npm test
+
+      - name: Build web console
+        run: npm run build:web
+
+      - name: Clean & package release archives
+        run: |
+          rm -rf .runtime/release-dist
+          npm run package:release
+
+      - name: Verify release artifacts and SHA256SUMS.txt
+        env:
+          EXPECTED_BUNDLE: ${{ steps.meta.outputs.expected_bundle }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd .runtime/release-dist
+          test -s "${EXPECTED_BUNDLE}.zip"
+          test -s "${EXPECTED_BUNDLE}.tar.gz"
+          test -s SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+          cat > release-notes.md <<EOF
+          ## CSUFT 平安打卡控制台 ${TAG}（\`main\` 主线版）
+
+          - **适用平台**：Windows / macOS / Linux（需本机安装 Node.js >= 20.19 或 22 LTS）
+          - **核心特性**：零 Python 依赖、仅解密 \`simp.csuft.edu.cn\` 单域名捕获 OpenID、90 天签到热力图、macOS \`launchd\` / Windows 任务计划程序系统级定时托管
+
+          ### 产物说明
+          - \`${EXPECTED_BUNDLE}.zip\`：Windows / 通用预构建开箱即用包（含已转换为 CRLF 的 \`一键启动.bat\`）
+          - \`${EXPECTED_BUNDLE}.tar.gz\`：macOS / Linux 预构建开箱即用包（含 \`一键启动.command\`）
+          - \`SHA256SUMS.txt\`：上述压缩包的 SHA-256 校验清单
+          EOF
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: main-release-dist
+          path: |
+            .runtime/release-dist/${{ steps.meta.outputs.expected_bundle }}.zip
+            .runtime/release-dist/${{ steps.meta.outputs.expected_bundle }}.tar.gz
+            .runtime/release-dist/SHA256SUMS.txt
+            .runtime/release-dist/release-notes.md
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: main-release-dist
+          path: release-dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+          MODE: ${{ needs.build.outputs.mode }}
+          EXPECTED_BUNDLE: ${{ needs.build.outputs.expected_bundle }}
+          COMMIT_SHA: ${{ needs.build.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          ASSETS=(
+            "release-dist/${EXPECTED_BUNDLE}.zip"
+            "release-dist/${EXPECTED_BUNDLE}.tar.gz"
+            "release-dist/SHA256SUMS.txt"
+          )
+
+          set +e
+          VIEW_ERR="$(gh release view "$TAG" 2>&1 >/dev/null)"
+          VIEW_RC=$?
+          set -e
+          if [ "$VIEW_RC" -eq 0 ]; then
+            echo "Release $TAG already exists; uploading assets with --clobber..."
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          elif printf '%s' "$VIEW_ERR" | grep -qiE 'release not found|not found|HTTP 404'; then
+            if [ "$MODE" = "reupload" ]; then
+              echo "::error::Mode is 'reupload' but release '$TAG' does not exist."
+              exit 1
+            fi
+
+            set +e
+            TAG_ERR="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>&1 >/dev/null)"
+            TAG_RC=$?
+            set -e
+            TARGET_ARGS=()
+            if [ "$TAG_RC" -eq 0 ]; then
+              :
+            elif printf '%s' "$TAG_ERR" | grep -qiE 'Not Found|HTTP 404|404'; then
+              TARGET_ARGS=(--target "$COMMIT_SHA")
+            else
+              echo "::error::gh api tag check failed unexpectedly (rc=$TAG_RC): $TAG_ERR"
+              exit 1
+            fi
+
+            LATEST_ARGS=(--latest)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              LATEST_ARGS=(--prerelease --latest=false)
+            fi
+
+            gh release create "$TAG" \
+              "${TARGET_ARGS[@]}" \
+              "${LATEST_ARGS[@]}" \
+              --title "CSUFT 平安打卡控制台 ${TAG}" \
+              --notes-file release-dist/release-notes.md \
+              "${ASSETS[@]}"
+          else
+            echo "::error::gh release view failed unexpectedly (rc=$VIEW_RC): $VIEW_ERR"
+            exit 1
+          fi
