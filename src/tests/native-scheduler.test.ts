@@ -59,8 +59,8 @@ test('LaunchAgent plist quotes paths and schedules the configured minute', () =>
     assert.match(plist, /<key>Minute<\/key>\s*<integer>5<\/integer>/);
     assert.match(plist, /Node &amp; Tools/);
     assert.match(plist, /<key>TZ<\/key>\s*<string>Asia\/Shanghai<\/string>/);
-    assert.match(plist, /<key>TMPDIR<\/key>\s*<string>\/Users\/example\/My Project[\\/]\.runtime[\\/]tmp<\/string>/);
-    assert.match(plist, /<key>npm_config_cache<\/key>\s*<string>\/Users\/example\/My Project[\\/]\.runtime[\\/]npm-cache<\/string>/);
+    assert.match(plist, /<key>TMPDIR<\/key>\s*<string>[\\/]Users[\\/]example[\\/]My Project[\\/]\.runtime[\\/]tmp<\/string>/);
+    assert.match(plist, /<key>npm_config_cache<\/key>\s*<string>[\\/]Users[\\/]example[\\/]My Project[\\/]\.runtime[\\/]npm-cache<\/string>/);
     assert.match(plist, /<key>StandardOutPath<\/key>\s*<string>\/dev\/null<\/string>/);
     assert.match(plist, /<key>StandardErrorPath<\/key>\s*<string>\/dev\/null<\/string>/);
     assert.match(plist, /<key>CSUFT_LAUNCHD_LABEL<\/key>\s*<string>com.example.test<\/string>/);
