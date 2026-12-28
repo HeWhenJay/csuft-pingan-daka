@@ -1,10 +1,32 @@
 # 平安打卡 · Electron 桌面客户端（`desktop-electron` 分支）
 
+[实机演示](#实机演示) · [差异说明](#本分支相比-main-的差异与适用说明) · [macOS 首次打开](#macos-首次打开指引gatekeeper) · [开发与打包](#开发测试与打包) · [自动发布](#下载与自动发布cd)
+
 本分支维护中南林业科技大学平安打卡的独立 **Electron + React 双平台桌面客户端**（支持 **Windows x64** 与 **macOS Apple Silicon (arm64)**，源自社区贡献者 [@XHuang234](https://github.com/XHuang234) 提交的 PR [#7](https://github.com/HeWhenJay/csuft-pingan-daka/pull/7)），定位为社区衍生桌面分支。
 
 > **其他分支与架构导航**
 > - [`main`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/main)：轻量跨平台本地 Web 控制台（**推荐优先使用**：零 Python 依赖、单域名精准抓包、支持 macOS `launchd` / Windows 任务计划程序系统级托管；**Intel Mac 请使用 `main` 分支 Web 控制台**）
 > - [`android`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/android)：React + Capacitor Android 手机客户端
+> - [`ios`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/ios)：React + Capacitor 8 iOS 客户端（实验性未签名 IPA，需自签侧载）
+
+---
+
+## 实机演示
+
+![CSUFT 平安打卡 macOS 桌面端实机演示](./docs/demo-macos.gif)
+
+- **高清录像**：[docs/demo-macos.mp4](./docs/demo-macos.mp4)（1320×946，20.8s，518 KB）
+- **实录流程**：
+  1. **首页看板与批量选中**：夜景北京时间钟与 4 账号脱敏列表，一键「全选」；
+  2. **防风控执行与状态回显**：点击「立即打卡」触发批量防风控处理，实时展示执行状态与账号进度；
+  3. **多账号抓包入口**：切换「OpenId」页展示多账号有效状态管理与单域名抓包入口；
+  4. **历史与风控配置**：切换「历史」与「设置」页，展示周视图打卡明细、随机请求延迟、GPS 微偏移及托盘常驻配置。
+- **隐私脱敏说明**：演示使用 4 个真实账号脱敏实录，全程严格脱敏：姓名仅保留姓氏（如 `何**`），学号仅保留前四位数字（如 `2024****`），OpenID 全程掩码处理。
+
+> [!TIP]
+> **录制工具说明 — [Better Quiet Computer Use](https://github.com/HeWhenJay/better-quiet-computer-use)**
+>
+> 上述实机视频全程由 [HeWhenJay/better-quiet-computer-use](https://github.com/HeWhenJay/better-quiet-computer-use) 自动操作并录制，基于极速语义/无障碍双通道 `batch` 宏操作、离屏虚拟显示器与原生穿透 AI 光标轨迹渲染，全程零焦点抢占（`AI Focus Stolen: 0`）与零鼠标劫持（`Mouse Hijack: 0 px`）。
 
 ---
 
