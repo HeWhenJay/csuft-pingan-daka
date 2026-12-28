@@ -1,0 +1,239 @@
+name: iOS Client CD
+
+on:
+  push:
+    tags:
+      - 'ios-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. ios-v1.8.0; defaults to ios-v<package.json version>)'
+        required: false
+        type: string
+        default: ''
+      mode:
+        description: 'Release mode'
+        required: false
+        type: choice
+        options:
+          - release
+          - reupload
+        default: release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-cd-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build & Verify Unsigned iOS IPA
+    runs-on: macos-15
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      short_version: ${{ steps.meta.outputs.short_version }}
+      mode: ${{ steps.meta.outputs.mode }}
+      commit_sha: ${{ github.sha }}
+    steps:
+      - name: Checkout ios branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+            MODE="release"
+          else
+            if [ -n "$INPUT_TAG" ]; then
+              TAG="$INPUT_TAG"
+            else
+              PKG_VERSION="$(node -p "require('./package.json').version")"
+              TAG="ios-v${PKG_VERSION}"
+            fi
+            MODE="${INPUT_MODE:-release}"
+          fi
+
+          if ! [[ "$TAG" =~ ^ios-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid iOS release tag '$TAG'. Expected: ios-vX.Y.Z"
+            exit 1
+          fi
+
+          if [ "$MODE" != "release" ] && [ "$MODE" != "reupload" ]; then
+            echo "::error::Invalid mode '$MODE'"
+            exit 1
+          fi
+
+          SHORT_VERSION="${TAG#ios-v}"
+          SHORT_VERSION="${SHORT_VERSION%%-*}"
+
+          {
+            echo "tag=$TAG"
+            echo "short_version=$SHORT_VERSION"
+            echo "mode=$MODE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies & run full checks
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test
+          npm run cap:sync
+          test -f ios/App/CapApp-SPM/Package.swift
+          test ! -f ios/App/Podfile
+          test -f ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme
+          ruby -rrexml/document -e 'REXML::Document.new(File.read("ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme"))'
+
+      - name: Build unsigned iOS app (arm64 Release)
+        env:
+          SHORT_VERSION: ${{ steps.meta.outputs.short_version }}
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ARCHS=arm64 \
+            MARKETING_VERSION="${SHORT_VERSION}" \
+            -derivedDataPath build/DerivedData \
+            build
+
+      - name: Package & verify unsigned IPA
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP_PATH"
+
+          rm -rf build/ipa release-dist
+          mkdir -p build/ipa/Payload release-dist
+          cp -R "$APP_PATH" build/ipa/Payload/App.app
+
+          OUT_IPA="pingan-checkin-iOS-${TAG}-unsigned.ipa"
+          (cd build/ipa && zip -qry "../../release-dist/${OUT_IPA}" Payload)
+
+          test -s "release-dist/${OUT_IPA}"
+          ls -lh "release-dist/${OUT_IPA}"
+          unzip -l "release-dist/${OUT_IPA}" | grep -q 'Payload/App.app/Info.plist'
+          unzip -l "release-dist/${OUT_IPA}" | grep -q 'Payload/App.app/public/index.html'
+          if unzip -l "release-dist/${OUT_IPA}" | grep -qE '_CodeSignature|embedded\.mobileprovision'; then
+            echo "::error::Unexpected signature artifacts found in unsigned IPA"
+            exit 1
+          fi
+
+      - name: Generate SHA256SUMS.txt & release notes
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd release-dist
+          shasum -a 256 *.ipa > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+
+          cat > release-notes.md <<EOF
+          ## 平安打卡 iOS 客户端 ${TAG}（实验性未签名测试版）
+
+          > **重要提示**
+          > - 本安装包为 **实验性未签名 IPA（Unsigned IPA）**，**尚未在 iOS 真机上实测**，强制标记为 Pre-release。
+          > - iOS 系统不允许直接安装未签名应用，请使用 **AltStore / SideStore / Sideloadly / TrollStore** 侧载安装，或通过 **Xcode** 自签名后安装到真机。
+          > - 如遇到界面、网络或安全区适配问题，欢迎反馈；正式日常使用建议配合 \`main\` 分支 Web 控制台或 \`android\` 分支客户端。
+
+          - **分支定位**：\`ios\` 实验性独立客户端分支（\`--prerelease --latest=false\`，不会抢占 \`main\` 主线的 Latest Release 指针）。
+          - **校验清单**：请对照 \`SHA256SUMS.txt\` 核对 \`.ipa\` 文件完整性。
+          EOF
+
+      - name: Upload iOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-release-dist
+          path: release-dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish iOS Pre-release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download iOS build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-release-dist
+          path: release-dist
+
+      - name: Publish GitHub Pre-release (never Latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          MODE: ${{ needs.build.outputs.mode }}
+          COMMIT_SHA: ${{ needs.build.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(release-dist/*.ipa release-dist/SHA256SUMS.txt)
+
+          set +e
+          VIEW_ERR="$(gh release view "$TAG" 2>&1 >/dev/null)"
+          VIEW_RC=$?
+          set -e
+          if [ "$VIEW_RC" -eq 0 ]; then
+            echo "Release $TAG already exists; uploading assets with --clobber..."
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          elif printf '%s' "$VIEW_ERR" | grep -qiE 'release not found|not found|HTTP 404'; then
+            if [ "$MODE" = "reupload" ]; then
+              echo "::error::Mode is 'reupload' but release '$TAG' does not exist."
+              exit 1
+            fi
+
+            set +e
+            TAG_ERR="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>&1 >/dev/null)"
+            TAG_RC=$?
+            set -e
+            TARGET_ARGS=()
+            if [ "$TAG_RC" -eq 0 ]; then
+              :
+            elif printf '%s' "$TAG_ERR" | grep -qiE 'Not Found|HTTP 404|404'; then
+              TARGET_ARGS=(--target "$COMMIT_SHA")
+            else
+              echo "::error::gh api tag check failed unexpectedly (rc=$TAG_RC): $TAG_ERR"
+              exit 1
+            fi
+
+            TITLE="平安打卡 iOS 客户端 ${TAG} (Experimental Unsigned IPA)"
+
+            gh release create "$TAG" \
+              "${TARGET_ARGS[@]}" \
+              --prerelease \
+              --latest=false \
+              --title "$TITLE" \
+              --notes-file release-dist/release-notes.md \
+              "${ASSETS[@]}"
+          else
+            echo "::error::gh release view failed unexpectedly (rc=$VIEW_RC): $VIEW_ERR"
+            exit 1
+          fi

@@ -1,0 +1,113 @@
+name: iOS Client CI
+
+on:
+  push:
+    branches: [ios]
+  pull_request:
+    branches: [ios]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-check:
+    name: Lint, Typecheck, Unit Tests & Web Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout ios branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Production web build
+        run: npm run build
+
+  ios-ipa:
+    name: Build Unsigned iOS IPA
+    runs-on: macos-15
+    needs: web-check
+    steps:
+      - name: Checkout ios branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Sync Capacitor iOS project
+        run: npm run cap:sync
+
+      - name: Verify SPM project layout & shared scheme
+        run: |
+          test -f ios/App/CapApp-SPM/Package.swift
+          test ! -f ios/App/Podfile
+          test -f ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme
+          ruby -rrexml/document -e 'REXML::Document.new(File.read("ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme"))'
+
+      - name: Build unsigned iOS app (arm64 Release)
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ARCHS=arm64 \
+            -derivedDataPath build/DerivedData \
+            build
+
+      - name: Package & verify unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP_PATH"
+          rm -rf build/ipa build/pingan-checkin-iOS-unsigned.ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/App.app
+          (cd build/ipa && zip -qry ../pingan-checkin-iOS-unsigned.ipa Payload)
+
+          IPA_PATH="build/pingan-checkin-iOS-unsigned.ipa"
+          test -s "$IPA_PATH"
+          ls -lh "$IPA_PATH"
+          unzip -l "$IPA_PATH" | grep -q 'Payload/App.app/Info.plist'
+          unzip -l "$IPA_PATH" | grep -q 'Payload/App.app/public/index.html'
+          if unzip -l "$IPA_PATH" | grep -qE '_CodeSignature|embedded\.mobileprovision'; then
+            echo "::error::Unexpected signature artifacts found in unsigned IPA"
+            exit 1
+          fi
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pingan-checkin-ios-unsigned-ipa
+          path: build/pingan-checkin-iOS-unsigned.ipa
+          retention-days: 14

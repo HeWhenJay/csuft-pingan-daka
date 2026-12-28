@@ -305,9 +305,10 @@ export default function App() {
             setFlowStatus('done')
             const platform = (() => {
               try {
-                return Capacitor.isNativePlatform()
-                  ? 'Android 原生'
-                  : 'Web'
+                const p = Capacitor.getPlatform()
+                if (p === 'ios') return 'iOS 原生'
+                if (p === 'android') return 'Android 原生'
+                return 'Web'
               } catch {
                 return 'Web'
               }

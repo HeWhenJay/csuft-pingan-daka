@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">平安打卡</string>
-    <string name="title_activity_main">平安打卡</string>
-    <string name="package_name">com.safecheckin.mobile</string>
-    <string name="custom_url_scheme">com.safecheckin.mobile</string>
-</resources>

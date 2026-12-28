@@ -23,20 +23,18 @@ dist-ssr
 *.sln
 *.sw?
 
-# Gradle & Signing
-.gradle-home/
-android/.gradle/
-android/build/
-android/app/build/
-android/capacitor-cordova-android-plugins/build/
-android/app/src/main/assets/public/
-android/local.properties
-android/keystore.properties
-signing-backup-*/
-*.jks
-*.keystore
+# iOS & Xcode Build / Signing
+build/
+release-dist/
+ios/DerivedData/
+ios/App/build/
+ios/App/App/public/
+ios/App/App/capacitor.config.json
+*.ipa
+*.xcarchive
 *.p12
-*.pfx
+*.mobileprovision
+*.cer
 *.key
 *.pem
 .env
