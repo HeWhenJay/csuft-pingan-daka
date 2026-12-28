@@ -1,4 +1,4 @@
-import { landscape } from '../../../shared-ui/landscape'
+import { landscape } from '../shared/landscape'
 import {
   AlarmClock, ArrowRight, CalendarDays, CheckCircle2, ChevronRight, Clock3,
   History, Layers, LoaderCircle, UserRound, UserRoundPlus,
@@ -70,6 +70,16 @@ function getStatusCopy(
       tone: 'success',
     }
   }
+  if (checkInfo.isLeave) {
+    return {
+      eyebrow: '今日状态',
+      title: '已请假，无需签到',
+      description: checkInfo.signStatusName || '当前处于请假状态，无需提交签到。',
+      action: '查看详情',
+      target: 'checkin' as const,
+      tone: 'success',
+    }
+  }
   if (checkInfo.signStatus === 3 && signWindow !== 'closed') {
     return {
       eyebrow: signWindow === 'late' ? '补签时段' : '可签到',
@@ -95,6 +105,7 @@ function historyStatus(entry: CheckInHistoryEntry | undefined): string {
   if (entry.status === 'success') return '签到成功'
   if (entry.status === 'late_success') return '补签成功'
   if (entry.status === 'already_signed') return '已签到'
+  if (entry.status === 'leave') return '已请假'
   if (entry.status === 'cancelled') return '已取消'
   return entry.status === 'no_task' ? '无任务' : '处理失败'
 }
@@ -154,7 +165,7 @@ export default function HomeDashboard({
 
   const activeInfo = checkInfo?.accountId === selectedAccount?.id ? checkInfo : null
   const StatusIcon = !selectedAccount ? UserRoundPlus : isRunning ? LoaderCircle
-    : activeInfo?.signStatus === 0 ? CheckCircle2 : CalendarDays
+    : activeInfo?.signStatus === 0 || activeInfo?.isLeave ? CheckCircle2 : CalendarDays
 
   return (
     <div className="screen-stack home">

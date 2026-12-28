@@ -1,5 +1,6 @@
 import { md5, base64 } from '../core/hash'
 import { getDistance } from '../core/geo'
+import { isLeaveRecordStatus } from '../core/leaveStatus'
 import {
   BASE_API_URL,
   BASE_TOKEN_FOR_AUTHORIZATION,
@@ -245,6 +246,13 @@ export class CheckinClient {
 
     // Check record status
     const recordStatus = await this.getRecordStatus(args.taskId)
+    if (recordStatus.signStatus === 0) {
+      throw new Error('[提交签到] 当前已签到，无需重复提交。')
+    }
+    if (isLeaveRecordStatus(recordStatus, taskInfo)) {
+      const label = recordStatus.signStatusName?.trim() || '请假'
+      throw new Error(`[提交签到] 当前处于${label}状态，无需提交签到。`)
+    }
     if (recordStatus.signStatus !== 3) {
       throw new Error(
         `[提交签到] 签到状态异常 (signStatus=${recordStatus.signStatus})，可能已签到或不在可签到状态。`,

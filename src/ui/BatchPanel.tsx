@@ -7,6 +7,7 @@ export type BatchCheckStatus =
   | 'checking'
   | 'ready'
   | 'already_signed'
+  | 'leave'
   | 'closed'
   | 'failed'
 
@@ -52,6 +53,7 @@ function checkStatusLabel(status: BatchCheckStatus): { text: string; tone: strin
     case 'checking': return { text: '检查中', tone: 'batch-status--processing' }
     case 'ready': return { text: '可签到', tone: 'batch-status--success' }
     case 'already_signed': return { text: '已签到', tone: 'batch-status--muted' }
+    case 'leave': return { text: '已请假', tone: 'batch-status--success' }
     case 'closed': return { text: '不可签到', tone: 'batch-status--danger' }
     case 'failed': return { text: '检查失败', tone: 'batch-status--danger' }
     default: return { text: '待检查', tone: 'batch-status--muted' }

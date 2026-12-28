@@ -9,6 +9,7 @@ export interface CheckInfo {
   signEndTime: string
   signStatus: number
   signStatusName: string
+  isLeave?: boolean
   platform: string
   accountId: string
 }

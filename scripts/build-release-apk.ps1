@@ -1,16 +1,18 @@
-$AndroidStudioJbr = "C:\Program Files\Android\Android Studio\jbr"
-$JavaExe = Join-Path $AndroidStudioJbr "bin\java.exe"
+$JdkHome = $env:JAVA_HOME
+if (-not $JdkHome -or -not (Test-Path (Join-Path $JdkHome "bin\java.exe"))) {
+    $JdkHome = "C:\Program Files\Android\Android Studio\jbr"
+}
+$JavaExe = Join-Path $JdkHome "bin\java.exe"
 
 if (-not (Test-Path $JavaExe)) {
-    Write-Host "[ERROR] Android Studio JDK not found at $JavaExe"
-    Write-Host "[ERROR] Please install Android Studio or ensure JDK 21 is present."
+    Write-Host "[ERROR] JDK 21 not found at $JavaExe (set JAVA_HOME or install Android Studio)"
     exit 1
 }
 
-Write-Host "[JDK] Using Android Studio JBR at $AndroidStudioJbr"
+Write-Host "[JDK] Using JDK at $JdkHome"
 
-$env:JAVA_HOME = $AndroidStudioJbr
-$env:PATH = "$AndroidStudioJbr\bin;$env:PATH"
+$env:JAVA_HOME = $JdkHome
+$env:PATH = "$JdkHome\bin;$env:PATH"
 
 cmd /c "`"$JavaExe`" -version 2>&1"
 Write-Host ""
@@ -32,7 +34,13 @@ try {
 
     $apkPath = ".\android\app\build\outputs\apk\release\app-release.apk"
     if (-not (Test-Path $apkPath)) {
-        throw "APK not found at expected path: $apkPath"
+        $unsignedApk = ".\android\app\build\outputs\apk\release\app-release-unsigned.apk"
+        if (Test-Path $unsignedApk) {
+            $apkPath = $unsignedApk
+            Write-Host "[NOTE] android/keystore.properties not found; produced unsigned release APK."
+        } else {
+            throw "APK not found at expected path: $apkPath"
+        }
     }
 
     $apk = Get-Item $apkPath

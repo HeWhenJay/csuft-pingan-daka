@@ -1,84 +1,61 @@
-# 平安打卡 (CSUFT 宿舍签到)
+# 平安打卡 · Android 客户端（`android` 分支）
 
-## Web 开发
+本分支维护中南林业科技大学平安打卡的独立 **React + Capacitor Android 客户端**（源自社区贡献者 [@XHuang234](https://github.com/XHuang234) 提交的 PR [#7](https://github.com/HeWhenJay/csuft-pingan-daka/pull/7)），与仓库 [`main`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/main)（本地 Web 控制台、零依赖 OpenID 抓包与系统级定时托管）保持分支隔离、能力互补。
 
-```sh
-npm install
-npm run dev          # http://localhost:5173
+> **其他分支导航**
+> - [`main`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/main)：轻量跨平台本地 Web 控制台（推荐优先使用，含单域名 OpenID 抓包与系统级定时任务）
+> - [`desktop-electron`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/desktop-electron)：Windows Electron 便携桌面客户端（社区衍生分支）
+
+---
+
+## 功能定位与能力边界
+
+- **已支持**：
+  - 单账号 / 多账号批量连通性检查（不提交签到）；
+  - 单账号 / 多账号顺序一键签到与补签（按服务端任务时段自动判定）；
+  - 自动识别「已签到」与「请假」状态（请假视为正常状态跳过，不再误报失败）；
+  - 全程本机 `localStorage` 存储，OpenID / 姓名 / 学号默认脱敏显示，Android 禁用自动云备份（`allowBackup="false"`）。
+- **暂不支持（请配合 `main` 分支使用）**：
+  - **不包含手机端直接抓包获取 OpenID**：请先使用 [`main`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/main) 分支的「本机捕获」或「局域网扫码抓包」拿到 OpenID 后粘贴到本 App；
+  - **不包含手机后台定时自动打卡**：如需全自动无人值守定时打卡，请使用 `main` 分支的 macOS `launchd` / Windows 任务计划程序托管。
+
+---
+
+## 本地开发与测试
+
+需要 Node.js >= 20（推荐 22 LTS）：
+
+```bash
+npm ci
+npm run lint       # oxlint 静态检查
+npm run typecheck  # TypeScript 类型检查
+npm test           # Vitest 单元测试
+npm run dev        # 浏览器本地调试 http://localhost:5173
 ```
 
-## 连通性检查
+---
 
-浏览器打开后：
+## 跨平台构建 Android APK（macOS / Linux / Windows）
 
-1. 输入 OpenId → 保存
-2. 点击「连通性检查（不提交签到）」
-3. 观察日志确认登录、任务列表、任务详情、签到状态全部通过
+需要 **JDK 21** 与 **Android SDK**（可通过环境变量 `ANDROID_HOME` 指定，或复制 `android/local.properties.example` 为 `android/local.properties` 并填写 `sdk.dir`）：
 
-该操作不会提交签到，仅验证 API 连通性。
-
-## Android APK 构建
-
-### 1. 配置 Android SDK
-
-```powershell
-Copy-Item android\local.properties.example android\local.properties
+```bash
+npm run android:doctor   # 检查 JDK / Android SDK / adb 环境
+npm run android:build    # 构建 Debug APK -> android/app/build/outputs/apk/debug/app-debug.apk
+npm run android:release  # 构建 Release APK（需自行配置 android/keystore.properties）
 ```
 
-编辑 `android/local.properties`，填入本地 Android SDK 路径：
+> **中国大陆网络说明**：若下载 Gradle 分发包较慢，可临时将 `android/gradle/wrapper/gradle-wrapper.properties` 中的 `distributionUrl` 替换为国内镜像（仓库默认保留官方源与校验以保证 CI 与供应链安全）；Maven 依赖已在 `android/build.gradle` 中配置了官方源 + 阿里云回退镜像。
 
-```properties
-sdk.dir=C\:\\Users\\YOUR_NAME\\AppData\\Local\\Android\\Sdk
-```
+### 真机安装
 
-### 2. 构建 debug APK
+- **ADB 安装（需开启 USB 调试）**：`adb install -r android/app/build/outputs/apk/debug/app-debug.apk`（Windows 也可运行 `npm run android:install`）。
+- **手动安装**：将生成的 APK 拷贝至手机（如「下载」目录）后通过文件管理器安装；不同签名构建的 APK 无法覆盖安装旧签名版本，需先卸载旧版。
+- **验证提示**：每次发正式 Release 前请在真实 Android 设备上实测一次登录与状态检查，确认学校接口与 `CapacitorHttp` 链路正常。
 
-```powershell
-npm run android:build
-```
+---
 
-APK 产出路径：`android/app/build/outputs/apk/debug/app-debug.apk`
+## 许可与致谢
 
-### 3. 环境诊断
-
-```powershell
-npm run android:doctor
-```
-
-## 真机安装
-
-两条路线任选其一。
-
-### 路线 A：ADB 自动安装（需 USB 调试）
-
-前提：手机已开启开发者选项、USB 调试，且 `adb devices` 能看到授权设备。
-
-```powershell
-npm run android:install
-```
-
-### 路线 B：手动安装（不需 USB 调试）
-
-适用场景：Windows 能看到手机但 ADB 检测不到设备（华为 HDC 模式常见情况）。
-
-```powershell
-npm run android:open-apk
-```
-
-然后手动复制 `app-debug.apk` 到手机（如 Download/下载 文件夹），在手机文件管理中点击安装。
-
-华为手机常见提示及处理：
-
-| 提示 | 操作 |
-|------|------|
-| 未知来源安装 | 点击「允许本次安装」 |
-| 纯净模式 | 点击「继续安装」或「已知风险」 |
-| 增强防护 | 点击「仍要安装」 |
-
-> Windows 能看到手机不代表 ADB 能看到。如果 `adb devices` 为空，直接走路线 B。
-
-## 隐私说明
-
-- UI 日志、历史记录中的 OpenId、姓名、学号均脱敏显示
-- 敏感信息仅存储在本地 localStorage，不上传
-- 报告、截图等不得包含完整身份信息
+- 原始 Android 客户端由 [@XHuang234](https://github.com/XHuang234) 贡献（[#7](https://github.com/HeWhenJay/csuft-pingan-daka/pull/7)），由 [@HeWhenJay](https://github.com/HeWhenJay) 完成分支解耦、请假与动态时间窗适配、跨平台构建及 CI 集成。
+- 本项目仅供个人学习与研究交流使用，请遵守适用法律法规及学校相关规定，基于 [MIT License](./LICENSE) 开源。

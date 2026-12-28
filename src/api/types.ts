@@ -225,7 +225,7 @@ export interface CheckInHistoryEntry {
   timestamp: string
   openId: string
   taskName: string
-  status: 'success' | 'late_success' | 'failed' | 'cancelled' | 'time_invalid' | 'already_signed' | 'no_task'
+  status: 'success' | 'late_success' | 'leave' | 'failed' | 'cancelled' | 'time_invalid' | 'already_signed' | 'no_task'
   message: string
   userName?: string
   accountNo?: string

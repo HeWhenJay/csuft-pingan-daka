@@ -1,10 +1,11 @@
 {
   "name": "pingan-checkin-mobile",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "typecheck": "tsc -b",
     "build": "tsc -b && vite build",
     "lint": "oxlint src",
     "test": "vitest run",
@@ -14,8 +15,10 @@
     "preview": "vite preview",
     "cap:sync": "npm run build && cap sync android",
     "android:doctor": "node scripts/check-android-env.mjs",
-    "android:build": "powershell -ExecutionPolicy Bypass -File scripts/build-debug-apk.ps1",
-    "android:release": "powershell -ExecutionPolicy Bypass -File scripts/build-release-apk.ps1",
+    "android:build": "node scripts/build-android.mjs debug",
+    "android:release": "node scripts/build-android.mjs release",
+    "android:build:win": "powershell -ExecutionPolicy Bypass -File scripts/build-debug-apk.ps1",
+    "android:release:win": "powershell -ExecutionPolicy Bypass -File scripts/build-release-apk.ps1",
     "android:install": "powershell -ExecutionPolicy Bypass -File scripts/install-debug-apk.ps1",
     "android:open-apk": "powershell -ExecutionPolicy Bypass -File scripts/open-apk-folder.ps1",
     "android:open-release-apk": "powershell -ExecutionPolicy Bypass -File scripts/open-release-apk-folder.ps1"

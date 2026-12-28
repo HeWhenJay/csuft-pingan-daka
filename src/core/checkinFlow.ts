@@ -1,6 +1,7 @@
 import { CheckinClient } from '../api/checkinClient'
-import { getCheckInWindow } from './checkinWindow'
+import { getCheckInWindow, getTaskSignWindow } from './checkinWindow'
 import { getDistance } from './geo'
+import { isLeaveRecordStatus } from './leaveStatus'
 import { maskUserName, maskAccountNo, maskOpenId } from './privacy'
 import type {
   AuthTokenResponse,
@@ -15,6 +16,7 @@ export interface FlowResult {
     | 'success'
     | 'late_success'
     | 'already_signed'
+    | 'leave'
     | 'failed'
     | 'time_invalid'
     | 'no_task'
@@ -71,18 +73,6 @@ export async function runCheckInFlow(
   const client = new CheckinClient(openId)
 
   try {
-    // Step 1: check time window
-    const window = getCheckInWindow()
-    if (window.kind === 'closed') {
-      const result: FlowResult = {
-        status: 'time_invalid',
-        message: '当前不在签到时间内（UTC+8：21:00~23:30）',
-      }
-      callbacks.onLog(result.message)
-      callbacks.onError(result)
-      return
-    }
-
     // Abort check
     if (signal?.aborted) {
       callbacks.onError({ status: 'cancelled', message: '签到已取消。' })
@@ -234,6 +224,49 @@ export async function runCheckInFlow(
       return
     }
 
+    if (isLeaveRecordStatus(recordStatus, taskDetail)) {
+      const statusLabel = recordStatus.signStatusName?.trim() || '请假'
+      const result: FlowResult = {
+        status: 'leave',
+        message: `${statusLabel}（无需签到）`,
+        taskName: taskDetail.taskName,
+        userName: authInfo.userName,
+        accountNo: authInfo.accountNo,
+        schoolName: authInfo.schoolName,
+      }
+      callbacks.onLog(`当前处于${statusLabel}状态，无需签到，跳过。`)
+      callbacks.onDone(result)
+      return
+    }
+
+    // Step 5.5: resolve actual server task sign window (fallback to default window if fields missing)
+    const windowKind: CheckInWindowKind =
+      recordStatus.signDate && taskDetail.signStartTime && taskDetail.signEndTime
+        ? getTaskSignWindow(
+            recordStatus.signDate,
+            taskDetail.signStartTime,
+            taskDetail.signEndTime,
+          )
+        : getCheckInWindow().kind
+
+    if (windowKind === 'closed') {
+      const timeRange =
+        taskDetail.signStartTime && taskDetail.signEndTime
+          ? `${taskDetail.signStartTime}~${taskDetail.signEndTime}，补签至 23:30`
+          : '21:00~23:30'
+      const result: FlowResult = {
+        status: 'time_invalid',
+        message: `当前不在签到时间内（UTC+8：${timeRange}）`,
+        taskName: taskDetail.taskName,
+        userName: authInfo.userName,
+        accountNo: authInfo.accountNo,
+        schoolName: authInfo.schoolName,
+      }
+      callbacks.onLog(result.message)
+      callbacks.onError(result)
+      return
+    }
+
     // Step 6: GPS offset
     const signLat =
       parseFloat(taskDetail.dormitoryRegisterVO.locationLat!) +
@@ -276,7 +309,7 @@ export async function runCheckInFlow(
         signLat,
         signLng,
         roomId: taskDetail.dormitoryRegisterVO.roomId!,
-        allowOutsideTaskTime: window.kind === 'late',
+        allowOutsideTaskTime: windowKind === 'late',
       })
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -291,9 +324,9 @@ export async function runCheckInFlow(
       return
     }
 
-    callbacks.onSignRecordResult(signResult, window.kind)
-    const status = window.kind === 'late' ? 'late_success' : 'success'
-    const msg = window.kind === 'late' ? '补打卡完成' : '打卡完成'
+    callbacks.onSignRecordResult(signResult, windowKind)
+    const status = windowKind === 'late' ? 'late_success' : 'success'
+    const msg = windowKind === 'late' ? '补打卡完成' : '打卡完成'
     callbacks.onLog(msg)
 
     callbacks.onDone({
@@ -414,9 +447,11 @@ export async function runStatusCheck(
       message:
         recordStatus.signStatus === 0
           ? '已签到'
-          : recordStatus.signStatus === 3
-            ? '未签到（可签到）'
-            : `签到状态: ${recordStatus.signStatusName}`,
+          : isLeaveRecordStatus(recordStatus, taskDetail)
+            ? `${recordStatus.signStatusName?.trim() || '请假'}（无需签到）`
+            : recordStatus.signStatus === 3
+              ? '未签到（可签到）'
+              : `签到状态: ${recordStatus.signStatusName}`,
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)

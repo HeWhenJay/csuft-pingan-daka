@@ -25,6 +25,7 @@ import type { StoredAccount } from './storage/localStore'
 import { Capacitor } from '@capacitor/core'
 import { runCheckInFlow, runStatusCheck } from './core/checkinFlow'
 import { getTaskSignWindow } from './core/checkinWindow'
+import { isLeaveRecordStatus } from './core/leaveStatus'
 import type { FlowResult } from './core/checkinFlow'
 import type { CheckInHistoryEntry } from './api/types'
 import { maskOpenId, maskUserName } from './core/privacy'
@@ -109,10 +110,12 @@ export default function App() {
   })()
 
   const alreadySigned = checkInfo !== null && checkInfo.signStatus === 0
+  const isLeave = checkInfo !== null && Boolean(checkInfo.isLeave)
   const canSignIn =
     selectedAccount !== null &&
     checkInfo !== null &&
     checkInfo.accountId === selectedAccount.id &&
+    !isLeave &&
     checkInfo.signStatus === 3 &&
     signWindow !== 'closed'
 
@@ -185,7 +188,8 @@ export default function App() {
       } else if (
         result.status === 'success' ||
         result.status === 'late_success' ||
-        result.status === 'already_signed'
+        result.status === 'already_signed' ||
+        result.status === 'leave'
       ) {
         setFlowStatus('done')
       } else {
@@ -318,6 +322,7 @@ export default function App() {
             if (info.taskDetail) {
               const signStatus = info.recordStatus?.signStatus ?? -1
               const signStatusName = info.recordStatus?.signStatusName ?? '未知'
+              const leave = isLeaveRecordStatus(info.recordStatus, info.taskDetail)
               setCheckInfo({
                 taskName: info.taskDetail.taskName,
                 signDate: info.recordStatus?.signDate ?? '',
@@ -325,6 +330,7 @@ export default function App() {
                 signEndTime: info.taskDetail.signEndTime,
                 signStatus,
                 signStatusName,
+                isLeave: leave,
                 platform,
                 accountId: selectedAccount.id,
               })
@@ -416,6 +422,8 @@ export default function App() {
                 let checkStatus: BatchAccountResult['checkStatus']
                 if (ss === 0) {
                   checkStatus = 'already_signed'
+                } else if (isLeaveRecordStatus(info.recordStatus, info.taskDetail)) {
+                  checkStatus = 'leave'
                 } else if (ss === 3) {
                   const win = getTaskSignWindow(
                     sd,
@@ -572,12 +580,15 @@ export default function App() {
               signWritten = true
               const signStatus: BatchAccountResult['signStatus'] =
                 result.status === 'late_success' ? 'late_success'
-                : result.status === 'already_signed' ? 'skipped'
+                : result.status === 'already_signed' || result.status === 'leave' ? 'skipped'
                 : 'success'
-              // If already_signed, update checkStatus too
-              const checkStatus = result.status === 'already_signed'
-                ? 'already_signed' as const
-                : current.checkStatus
+              // If already_signed or leave, update checkStatus too
+              const checkStatus =
+                result.status === 'already_signed'
+                  ? 'already_signed' as const
+                  : result.status === 'leave'
+                    ? 'leave' as const
+                    : current.checkStatus
               results.set(id, { ...current, checkStatus, signStatus })
               setBatchResults(new Map(results))
               addHistory(

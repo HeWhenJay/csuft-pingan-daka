@@ -23,12 +23,21 @@ dist-ssr
 *.sln
 *.sw?
 
-# Gradle
+# Gradle & Signing
 .gradle-home/
 android/.gradle/
 android/build/
 android/app/build/
+android/capacitor-cordova-android-plugins/build/
+android/app/src/main/assets/public/
 android/local.properties
-*.jks
 android/keystore.properties
 signing-backup-*/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.pem
+.env
+.env.local

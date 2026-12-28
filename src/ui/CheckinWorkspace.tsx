@@ -50,6 +50,7 @@ export default function CheckinWorkspace({
       : maskOpenId(selectedAccount.openId)
     : '尚未选择账号'
   const activeInfo = checkInfo?.accountId === selectedAccount?.id ? checkInfo : null
+  const isLeave = Boolean(activeInfo?.isLeave)
 
   return (
     <div className="screen-stack checkin">
@@ -76,20 +77,22 @@ export default function CheckinWorkspace({
       <section className="checkin-focus-card">
         <div className="checkin-icon" aria-hidden="true">
           {isRunning ? <LoaderCircle size={32} className="spin" />
-            : alreadySigned || canSignIn ? <CircleCheckBig size={32} /> : <ScanLine size={32} />}
+            : alreadySigned || isLeave || canSignIn ? <CircleCheckBig size={32} /> : <ScanLine size={32} />}
         </div>
-        <h2 key={`${isRunning}-${canSignIn}-${alreadySigned}`}>
+        <h2 key={`${isRunning}-${canSignIn}-${alreadySigned}-${isLeave}`}>
           {!selectedAccount
             ? '还没有可用账号'
             : isRunning
               ? '正在处理请求'
               : alreadySigned
                 ? '本次已签到'
-                : canSignIn
-                  ? signWindow === 'late'
-                    ? '可以立即补签'
-                    : '可以立即签到'
-                  : '先完成状态检查'}
+                : isLeave
+                  ? '已请假，无需签到'
+                  : canSignIn
+                    ? signWindow === 'late'
+                      ? '可以立即补签'
+                      : '可以立即签到'
+                    : '先完成状态检查'}
         </h2>
         <p>
           {!selectedAccount

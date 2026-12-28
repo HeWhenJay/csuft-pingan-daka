@@ -10,6 +10,7 @@ const clientSpies = vi.hoisted(() => ({
 
 const flowSpies = vi.hoisted(() => ({
   getCheckInWindow: vi.fn(),
+  getTaskSignWindow: vi.fn(),
 }))
 
 vi.mock('../api/checkinClient', () => ({
@@ -20,6 +21,7 @@ vi.mock('../api/checkinClient', () => ({
 
 vi.mock('./checkinWindow', () => ({
   getCheckInWindow: flowSpies.getCheckInWindow,
+  getTaskSignWindow: flowSpies.getTaskSignWindow,
 }))
 
 import { runCheckInFlow, runStatusCheck } from './checkinFlow'
@@ -51,6 +53,7 @@ describe('frozen check-in flows', () => {
       kind: 'normal',
       message: 'normal window',
     })
+    flowSpies.getTaskSignWindow.mockReturnValue('normal')
     clientSpies.signInWithOpenId.mockResolvedValue({
       userName: 'test-user',
       schoolName: 'test-school',
@@ -98,10 +101,7 @@ describe('frozen check-in flows', () => {
   })
 
   it('completes a late check-in and permits signing outside the normal window', async () => {
-    flowSpies.getCheckInWindow.mockReturnValue({
-      kind: 'late',
-      message: 'late window',
-    })
+    flowSpies.getTaskSignWindow.mockReturnValue('late')
     const callbacks = createFlowCallbacks()
 
     await runCheckInFlow('test-open-id', callbacks, noDelaySettings)
@@ -113,6 +113,83 @@ describe('frozen check-in flows', () => {
     expect(clientSpies.signRecord).toHaveBeenCalledWith(
       expect.objectContaining({ allowOutsideTaskTime: true }),
     )
+  })
+
+  it('uses server task sign window even when fallback default window is closed', async () => {
+    flowSpies.getCheckInWindow.mockReturnValue({
+      kind: 'closed',
+      message: 'closed fallback',
+    })
+    flowSpies.getTaskSignWindow.mockReturnValue('normal')
+    clientSpies.getTask.mockResolvedValue({
+      taskId: 'task-1',
+      taskName: 'early check-in',
+      signStartTime: '20:30:00',
+      signEndTime: '22:00:00',
+      dormitoryRegisterVO: {
+        locationLat: '28.0',
+        locationLng: '113.0',
+        roomId: 'room-1',
+      },
+    })
+    const callbacks = createFlowCallbacks()
+
+    await runCheckInFlow('test-open-id', callbacks, noDelaySettings)
+
+    expect(callbacks.onError).not.toHaveBeenCalled()
+    expect(callbacks.onDone).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'success' }),
+    )
+    expect(flowSpies.getTaskSignWindow).toHaveBeenCalledWith(
+      '2026-07-24',
+      '20:30:00',
+      '22:00:00',
+    )
+    expect(clientSpies.signRecord).toHaveBeenCalledTimes(1)
+  })
+
+  it('treats leave status (signStatus=2 or leaveFlag) as normal leave without submitting', async () => {
+    clientSpies.getRecordStatus.mockResolvedValue({
+      signStatus: 2,
+      signStatusName: '请假',
+      signDate: '2026-07-24',
+    })
+    const callbacks = createFlowCallbacks()
+
+    await runCheckInFlow('test-open-id', callbacks, noDelaySettings)
+
+    expect(callbacks.onError).not.toHaveBeenCalled()
+    expect(callbacks.onDone).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'leave',
+      }),
+    )
+    expect(clientSpies.signRecord).not.toHaveBeenCalled()
+    expect(callbacks.onSignRecordResult).not.toHaveBeenCalled()
+  })
+
+  it('treats task leaveFlag=true as normal leave when not yet signed', async () => {
+    clientSpies.getTask.mockResolvedValue({
+      taskId: 'task-1',
+      taskName: 'dormitory check-in',
+      signStartTime: '21:00:00',
+      signEndTime: '22:30:00',
+      leaveFlag: true,
+      dormitoryRegisterVO: {
+        locationLat: '28.0',
+        locationLng: '113.0',
+        roomId: 'room-1',
+      },
+    })
+    const callbacks = createFlowCallbacks()
+
+    await runCheckInFlow('test-open-id', callbacks, noDelaySettings)
+
+    expect(callbacks.onError).not.toHaveBeenCalled()
+    expect(callbacks.onDone).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'leave' }),
+    )
+    expect(clientSpies.signRecord).not.toHaveBeenCalled()
   })
 
   it('recognizes an already-signed account and skips signRecord', async () => {
@@ -150,11 +227,8 @@ describe('frozen check-in flows', () => {
     expect(clientSpies.signRecord).not.toHaveBeenCalled()
   })
 
-  it('rejects a closed time window before login or any submission', async () => {
-    flowSpies.getCheckInWindow.mockReturnValue({
-      kind: 'closed',
-      message: 'closed window',
-    })
+  it('rejects a closed server task time window before submitting signRecord', async () => {
+    flowSpies.getTaskSignWindow.mockReturnValue('closed')
     const callbacks = createFlowCallbacks()
 
     await runCheckInFlow('test-open-id', callbacks, noDelaySettings)
@@ -162,7 +236,6 @@ describe('frozen check-in flows', () => {
     expect(callbacks.onError).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'time_invalid' }),
     )
-    expect(clientSpies.signInWithOpenId).not.toHaveBeenCalled()
     expect(clientSpies.signRecord).not.toHaveBeenCalled()
   })
 

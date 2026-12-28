@@ -12,6 +12,7 @@ interface Props {
 const statusLabels: Record<string, { label: string; tone: string }> = {
   success: { label: '签到成功', tone: 'history-status--success' },
   late_success: { label: '补签成功', tone: 'history-status--warning' },
+  leave: { label: '已请假', tone: 'history-status--processing' },
   failed: { label: '失败', tone: 'history-status--danger' },
   cancelled: { label: '已取消', tone: 'history-status--muted' },
   time_invalid: { label: '时间无效', tone: 'history-status--warning' },
