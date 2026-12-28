@@ -29,7 +29,9 @@ jobs:
           cache: npm
 
       - name: Install root & web dependencies
-        run: npm ci
+        run: |
+          npm ci --ignore-scripts
+          npm --prefix web ci
 
       - name: Build backend & run unit tests
         run: npm test
