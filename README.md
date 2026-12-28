@@ -53,6 +53,11 @@ npm run android:release  # 构建 Release APK（需自行配置 android/keystore
 - **手动安装**：将生成的 APK 拷贝至手机（如「下载」目录）后通过文件管理器安装；不同签名构建的 APK 无法覆盖安装旧签名版本，需先卸载旧版。
 - **验证提示**：每次发正式 Release 前请在真实 Android 设备上实测一次登录与状态检查，确认学校接口与 `CapacitorHttp` 链路正常。
 
+### 自动构建与 Release（CD）
+
+- 推送 `android-v*` Tag（如 `android-v1.8.0`）或在 `main` 分支运行 `Client Branches CD Dispatch`（`target=android`）时，GitHub Actions 将自动执行 `lint`、`typecheck`、`test`、`cap:sync` 并构建 APK 发布到 GitHub Releases（显式设置 `--latest=false`，不抢占 `main` 主线的 Latest Release）。
+- **签名机制**：若仓库配置了 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 4 个 Secrets，将自动产出正式签名版 `pingan-checkin-Android-<tag>.apk`；若未配置 Secrets，则自动降级为可直接安装的调试签名版 `pingan-checkin-Android-<tag>-debug.apk` 并标记为 Pre-release（附 `SHA256SUMS.txt` 与 `.zip` 备份）。
+
 ---
 
 ## 许可与致谢

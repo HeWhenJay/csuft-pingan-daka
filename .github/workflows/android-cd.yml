@@ -1,0 +1,316 @@
+name: Android Client CD
+
+on:
+  push:
+    tags:
+      - 'android-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. android-v1.8.0; defaults to android-v<package.json version>)'
+        required: false
+        type: string
+        default: ''
+      prerelease:
+        description: 'Mark release as pre-release (always --latest=false)'
+        required: false
+        type: boolean
+        default: false
+      mode:
+        description: 'Release mode'
+        required: false
+        type: choice
+        options:
+          - release
+          - reupload
+        default: release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-cd-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build & Verify Android APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.apk.outputs.is_prerelease }}
+      mode: ${{ steps.meta.outputs.mode }}
+      signing_mode: ${{ steps.apk.outputs.signing_mode }}
+      commit_sha: ${{ github.sha }}
+    steps:
+      - name: Checkout android branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+            IS_PRERELEASE="false"
+            MODE="release"
+          else
+            if [ -n "$INPUT_TAG" ]; then
+              TAG="$INPUT_TAG"
+            else
+              PKG_VERSION="$(node -p "require('./package.json').version")"
+              TAG="android-v${PKG_VERSION}"
+            fi
+            IS_PRERELEASE="${INPUT_PRERELEASE:-false}"
+            MODE="${INPUT_MODE:-release}"
+          fi
+
+          if ! [[ "$TAG" =~ ^android-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid Android release tag '$TAG'. Expected: android-vX.Y.Z"
+            exit 1
+          fi
+
+          if [ "$MODE" != "release" ] && [ "$MODE" != "reupload" ]; then
+            echo "::error::Invalid mode '$MODE'"
+            exit 1
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "is_prerelease=$IS_PRERELEASE"
+            echo "mode=$MODE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies & run full checks
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test
+          npm run cap:sync
+          test -x android/gradlew || (echo "android/gradlew is missing executable (+x) bit" && exit 1)
+
+      - name: Build Android APK (Release if Secrets configured, else Debug)
+        id: apk
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          CURRENT_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          command -v zip >/dev/null 2>&1 || { echo "::error::zip command not found"; exit 1; }
+          cleanup() {
+            rm -f android/release.keystore android/keystore.properties
+          }
+          trap cleanup EXIT
+
+          rm -rf release-dist
+          mkdir -p release-dist
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "Release signing secrets detected; building signed release APK..."
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n' | base64 -d > android/release.keystore
+            python3 - <<'PY'
+          import os
+
+          def escape_prop(val: str) -> str:
+              out = []
+              for i, ch in enumerate(val):
+                  if ch == '\\':
+                      out.append('\\\\')
+                  elif ch == '\n':
+                      out.append('\\n')
+                  elif ch == '\r':
+                      out.append('\\r')
+                  elif ch == '\t':
+                      out.append('\\t')
+                  elif ch in (':', '=', '#', '!'):
+                      out.append('\\' + ch)
+                  elif ch == ' ' and i == 0:
+                      out.append('\\ ')
+                  else:
+                      out.append(ch)
+              return ''.join(out)
+
+          lines = [
+              f"storeFile={escape_prop('release.keystore')}",
+              f"storePassword={escape_prop(os.environ['KEYSTORE_PASS'])}",
+              f"keyAlias={escape_prop(os.environ['KEY_ALIAS'])}",
+              f"keyPassword={escape_prop(os.environ['KEY_PASS'])}",
+          ]
+          with open('android/keystore.properties', 'w', encoding='utf-8') as f:
+              f.write('\n'.join(lines) + '\n')
+          PY
+            test -s android/release.keystore
+            test -s android/keystore.properties
+            test -r android/keystore.properties
+
+            ./android/gradlew -p android assembleRelease
+            APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+            test -s "$APK_SRC"
+
+            OUT_APK="pingan-checkin-Android-${TAG}.apk"
+            OUT_ZIP="pingan-checkin-Android-${TAG}.zip"
+            cp "$APK_SRC" "release-dist/${OUT_APK}"
+            zip -j "release-dist/${OUT_ZIP}" "release-dist/${OUT_APK}"
+
+            echo "signing_mode=release" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=${CURRENT_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release signing secrets not configured; falling back to debug APK..."
+            ./android/gradlew -p android assembleDebug
+            APK_SRC="android/app/build/outputs/apk/debug/app-debug.apk"
+            test -s "$APK_SRC"
+
+            OUT_APK="pingan-checkin-Android-${TAG}-debug.apk"
+            OUT_ZIP="pingan-checkin-Android-${TAG}-debug.zip"
+            cp "$APK_SRC" "release-dist/${OUT_APK}"
+            zip -j "release-dist/${OUT_ZIP}" "release-dist/${OUT_APK}"
+
+            echo "signing_mode=debug" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cleanup keystore files (defense-in-depth)
+        if: always()
+        run: rm -f android/release.keystore android/keystore.properties
+
+      - name: Generate SHA256SUMS.txt & release notes
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          SIGNING_MODE: ${{ steps.apk.outputs.signing_mode }}
+        run: |
+          set -euo pipefail
+          cd release-dist
+          sha256sum *.apk *.zip > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+          if [ "$SIGNING_MODE" = "debug" ]; then
+            cat > release-notes.md <<EOF
+          ## 平安打卡 Android 客户端 ${TAG}（CI 调试签名测试版）
+
+          > **重要提示**
+          > - 本安装包由 GitHub Actions CI 自动构建，当前使用 **调试签名（Debug Keystore）** 并标记为 Pre-release 测试版。
+          > - 待仓库配置 \`ANDROID_KEYSTORE_BASE64\` / \`ANDROID_KEYSTORE_PASSWORD\` / \`ANDROID_KEY_ALIAS\` / \`ANDROID_KEY_PASSWORD\` 4 个 Secrets 后，将自动切换为正式签名版。
+          > - 若手机上此前安装过旧版或第三方构建的 APK，由于签名指纹不同会提示安装冲突，**请先卸载旧版后再安装**。
+
+          - **分支定位**：\`android\` 独立客户端分支（不会抢占 \`main\` 主线的 Latest Release 指针）。
+          - **校验清单**：请对照 \`SHA256SUMS.txt\` 核对 APK / ZIP 完整性。
+          EOF
+          else
+            cat > release-notes.md <<EOF
+          ## 平安打卡 Android 客户端 ${TAG}
+
+          - **分支定位**：\`android\` 独立客户端分支（正式签名版，不会抢占 \`main\` 主线的 Latest Release 指针）。
+          - **安装提示**：若此前安装过旧 Fork 或调试签名版本，因签名指纹不同，首次升级需先卸载旧包再安装。
+          - **校验清单**：请对照 \`SHA256SUMS.txt\` 核对 APK / ZIP 完整性。
+          EOF
+          fi
+
+      - name: Upload Android build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-dist
+          path: release-dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish Android Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Android build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-release-dist
+          path: release-dist
+
+      - name: Publish GitHub Release (never Latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          MODE: ${{ needs.build.outputs.mode }}
+          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+          SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
+          COMMIT_SHA: ${{ needs.build.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(release-dist/*.apk release-dist/*.zip release-dist/SHA256SUMS.txt)
+
+          set +e
+          VIEW_ERR="$(gh release view "$TAG" 2>&1 >/dev/null)"
+          VIEW_RC=$?
+          set -e
+          if [ "$VIEW_RC" -eq 0 ]; then
+            echo "Release $TAG already exists; uploading assets with --clobber..."
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          elif printf '%s' "$VIEW_ERR" | grep -qiE 'release not found|not found|HTTP 404'; then
+            if [ "$MODE" = "reupload" ]; then
+              echo "::error::Mode is 'reupload' but release '$TAG' does not exist."
+              exit 1
+            fi
+
+            set +e
+            TAG_ERR="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>&1 >/dev/null)"
+            TAG_RC=$?
+            set -e
+            TARGET_ARGS=()
+            if [ "$TAG_RC" -eq 0 ]; then
+              :
+            elif printf '%s' "$TAG_ERR" | grep -qiE 'Not Found|HTTP 404|404'; then
+              TARGET_ARGS=(--target "$COMMIT_SHA")
+            else
+              echo "::error::gh api tag check failed unexpectedly (rc=$TAG_RC): $TAG_ERR"
+              exit 1
+            fi
+
+            PRERELEASE_ARGS=(--latest=false)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              PRERELEASE_ARGS=(--prerelease --latest=false)
+            fi
+
+            TITLE="平安打卡 Android 客户端 ${TAG}"
+            if [ "$SIGNING_MODE" = "debug" ]; then
+              TITLE="${TITLE} (Debug Build)"
+            fi
+
+            gh release create "$TAG" \
+              "${TARGET_ARGS[@]}" \
+              "${PRERELEASE_ARGS[@]}" \
+              --title "$TITLE" \
+              --notes-file release-dist/release-notes.md \
+              "${ASSETS[@]}"
+          else
+            echo "::error::gh release view failed unexpectedly (rc=$VIEW_RC): $VIEW_ERR"
+            exit 1
+          fi
