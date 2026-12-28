@@ -39,3 +39,30 @@ export function getCheckInWindow(now: Date = new Date()): CheckInWindowResult {
   }
   return { kind: 'closed', message: '未到打卡时间' }
 }
+
+/**
+ * Compute sign window kind from server-returned task times (UTC+8).
+ * Normal: signStartTime <= now < signEndTime
+ * Late:   signEndTime <= now <= 23:30:00
+ * Closed: otherwise
+ */
+export function getTaskSignWindow(
+  signDate: string,
+  signStartTime: string,
+  signEndTime: string,
+  now: Date = new Date(),
+): CheckInWindowKind {
+  try {
+    const normalStart = new Date(`${signDate}T${signStartTime}+08:00`)
+    const normalEnd = new Date(`${signDate}T${signEndTime}+08:00`)
+    const lateEnd = new Date(`${signDate}T23:30:00+08:00`)
+    if (Number.isNaN(normalStart.getTime()) || Number.isNaN(normalEnd.getTime())) {
+      return getCheckInWindow(now).kind
+    }
+    if (now >= normalStart && now < normalEnd) return 'normal'
+    if (now >= normalEnd && now <= lateEnd) return 'late'
+    return 'closed'
+  } catch {
+    return 'closed'
+  }
+}

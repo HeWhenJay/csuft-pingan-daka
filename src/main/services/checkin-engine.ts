@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events'
-import unsafeDorm, { getDistance } from '../lib/unsafe-dorm'
+import unsafeDorm, { getDistance, isLeaveRecordStatus } from '../lib/unsafe-dorm'
 import type { AuthTokenResponse, RecordStatus, TaskDetails, TaskInfo } from '../lib/types'
 import { getSettings } from './persistence'
-import { getCheckInWindow } from './checkin-time-window'
+import { getCheckInWindow, getTaskSignWindow } from './checkin-time-window'
 import type { CheckInWindowKind } from './checkin-time-window'
 
 export interface CheckInEvents {
@@ -20,6 +20,7 @@ export interface CheckInEvents {
   cancelled: [openid: string]
   noTask: [openid: string]
   alreadySigned: [openid: string, signTime?: string]
+  leave: [openid: string, statusName?: string]
   destroy: []
 }
 
@@ -69,14 +70,6 @@ export async function runCheckIn(
       }
 
       events.emit('start', openid)
-
-      const window = getCheckInWindow()
-      if (window.kind === 'closed') {
-        events.emit('signTimeInvalid', openid, '21:00:00', '23:30:00')
-        events.emit('log', `当前不在签到时间内（UTC+8）：21:00~23:30，跳过。`)
-        events.emit('finish', openid)
-        continue
-      }
 
     let waitTime = settings.minDelayMs + Math.random() * (settings.maxDelayMs - settings.minDelayMs)
     events.emit('wait', waitTime)
@@ -136,6 +129,28 @@ export async function runCheckIn(
         continue
       }
 
+      if (isLeaveRecordStatus(recordStatus, taskDetail)) {
+        const statusLabel = recordStatus.signStatusName?.trim() || '请假'
+        events.emit('leave', openid, statusLabel)
+        events.emit('log', `当前处于${statusLabel}状态，无需签到，跳过。`)
+        events.emit('finish', openid)
+        continue
+      }
+
+      const windowKind: CheckInWindowKind =
+        recordStatus.signDate && taskDetail.signStartTime && taskDetail.signEndTime
+          ? getTaskSignWindow(recordStatus.signDate, taskDetail.signStartTime, taskDetail.signEndTime)
+          : getCheckInWindow().kind
+
+      if (windowKind === 'closed') {
+        const startLabel = taskDetail.signStartTime || '21:00:00'
+        const endLabel = taskDetail.signEndTime || '23:30:00'
+        events.emit('signTimeInvalid', openid, startLabel, endLabel)
+        events.emit('log', `当前不在签到时间内（UTC+8：${startLabel}~${endLabel}，补签至 23:30），跳过。`)
+        events.emit('finish', openid)
+        continue
+      }
+
       const signLat = parseFloat(taskDetail.dormitoryRegisterVO.locationLat!) + Math.random() * settings.gpsOffsetMax
       const signLng = parseFloat(taskDetail.dormitoryRegisterVO.locationLng!) + Math.random() * settings.gpsOffsetMax
 
@@ -158,10 +173,10 @@ export async function runCheckIn(
         signLat,
         signLng,
         roomId: taskDetail.dormitoryRegisterVO.roomId!,
-        allowOutsideTaskTime: window.kind === 'late',
+        allowOutsideTaskTime: windowKind === 'late',
       })
 
-      events.emit('signRecordResponse', openid, signResult, window.kind)
+      events.emit('signRecordResponse', openid, signResult, windowKind)
       events.emit('log', signResult ? '签到成功！' : '签到失败')
       events.emit('finish', openid)
     } catch (error) {

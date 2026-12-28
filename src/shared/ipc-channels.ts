@@ -45,7 +45,7 @@ export interface LogEntry {
 export interface CheckInProgressEvent {
   type: 'start' | 'signInResult' | 'taskInfos' | 'taskDetail' | 'signTimeInvalid'
     | 'recordStatus' | 'signRecordResponse' | 'finish' | 'error' | 'log' | 'wait'
-    | 'cancelled' | 'noTask' | 'alreadySigned'
+    | 'cancelled' | 'noTask' | 'alreadySigned' | 'leave'
   openId: string
   data?: unknown
   message: string

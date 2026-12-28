@@ -167,6 +167,15 @@ export default function CheckInModule({ isRunning, setIsRunning }: Props) {
           })
         }
         break
+      case 'leave':
+        if (event.openId) {
+          setAccountStates((prev) => {
+            const next = new Map(prev)
+            next.set(event.openId, { status: 'leave', message: event.message })
+            return next
+          })
+        }
+        break
       case 'error':
         if (event.openId) {
           setAccountStates((prev) => {
@@ -209,8 +218,11 @@ export default function CheckInModule({ isRunning, setIsRunning }: Props) {
 
         const allNormal = result.results.every((r) => r.status === 'success')
         const allLate = result.results.every((r) => r.status === 'late_success')
-        const allSuccess = result.results.every((r) => r.status === 'success' || r.status === 'late_success')
-        const anyFail = result.results.some((r) => r.status !== 'success' && r.status !== 'late_success')
+        const allLeave = result.results.every((r) => r.status === 'leave')
+        const allOk = result.results.every(
+          (r) => r.status === 'success' || r.status === 'late_success' || r.status === 'leave',
+        )
+        const anyFail = !allOk
 
         if (anyFail) {
           setCurrentStep('error')
@@ -221,9 +233,12 @@ export default function CheckInModule({ isRunning, setIsRunning }: Props) {
         } else if (allLate) {
           setCurrentStep('done')
           setStatusMessage('补打卡完成')
-        } else if (allSuccess) {
+        } else if (allLeave) {
           setCurrentStep('done')
-          setStatusMessage('打卡/补打卡完成')
+          setStatusMessage('已请假（无需签到）')
+        } else if (allOk) {
+          setCurrentStep('done')
+          setStatusMessage('全部账号处理完成')
         } else {
           setCurrentStep('done')
           setStatusMessage('全部账号处理完成')
@@ -270,7 +285,10 @@ export default function CheckInModule({ isRunning, setIsRunning }: Props) {
 
   const normalCount = results.filter((r) => r.status === 'success').length
   const lateCount = results.filter((r) => r.status === 'late_success').length
-  const failCount = results.filter((r) => r.status !== 'success' && r.status !== 'late_success').length
+  const leaveCount = results.filter((r) => r.status === 'leave').length
+  const failCount = results.filter(
+    (r) => r.status !== 'success' && r.status !== 'late_success' && r.status !== 'leave',
+  ).length
 
   return (
     <div className="dashboard">
@@ -328,6 +346,7 @@ export default function CheckInModule({ isRunning, setIsRunning }: Props) {
                     if (state) {
                       const badgeStatus =
                         state.status === 'success' ? 'success'
+                        : state.status === 'leave' ? 'info'
                         : state.status === 'late_success' ? 'warning'
                         : state.status === 'time_invalid' ? 'error'
                         : state.status === 'failed' ? 'error'
@@ -339,6 +358,7 @@ export default function CheckInModule({ isRunning, setIsRunning }: Props) {
                     if (result) {
                       const badgeStatus =
                         result.status === 'success' ? 'success'
+                        : result.status === 'leave' ? 'info'
                         : result.status === 'late_success' ? 'warning'
                         : result.status === 'time_invalid' ? 'error'
                         : 'error'
@@ -380,6 +400,11 @@ export default function CheckInModule({ isRunning, setIsRunning }: Props) {
             {lateCount > 0 && (
               <div className="glass-warning px-3 py-1.5 rounded-lg text-xs font-medium text-yellow-400">
                 {lateCount} 补打卡完成
+              </div>
+            )}
+            {leaveCount > 0 && (
+              <div className="px-3 py-1.5 rounded-lg text-xs font-medium text-violet-300 bg-violet-300/10 border border-violet-300/20">
+                {leaveCount} 已请假
               </div>
             )}
             {failCount > 0 && (

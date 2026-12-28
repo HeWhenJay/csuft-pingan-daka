@@ -12,7 +12,7 @@ export interface SavedOpenId {
   isValid: boolean
 }
 
-export type CheckInResultStatus = 'pending' | 'running' | 'success' | 'late_success' | 'failed' | 'time_invalid' | 'cancelled'
+export type CheckInResultStatus = 'pending' | 'running' | 'success' | 'late_success' | 'leave' | 'failed' | 'time_invalid' | 'cancelled'
 
 export interface CheckInResult {
   openId: string
@@ -124,7 +124,10 @@ export function buildWeeklyCheckInDays(
 
     day.attemptCount += entry.results.length
     day.successCount += entry.results.filter(
-      (result) => result.status === 'success' || result.status === 'late_success',
+      (result) =>
+        result.status === 'success' ||
+        result.status === 'late_success' ||
+        result.status === 'leave',
     ).length
   }
 

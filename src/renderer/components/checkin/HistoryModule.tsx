@@ -23,7 +23,8 @@ const weeklyStateMeta: Record<WeeklyCheckInDayState, { label: string; className:
   pending: { label: '待签到', className: 'weekly-day-pending' },
 }
 
-const isSuccessStatus = (result: { status: string }) => result.status === 'success' || result.status === 'late_success'
+const isSuccessStatus = (result: { status: string }) =>
+  result.status === 'success' || result.status === 'late_success' || result.status === 'leave'
 const isFailStatus = (result: { status: string }) => !isSuccessStatus(result)
 
 export default function HistoryModule() {
@@ -286,11 +287,13 @@ export default function HistoryModule() {
                             if (entry.results.length === 0) return null
                             const allNormal = entry.results.every((result) => result.status === 'success')
                             const allLate = entry.results.every((result) => result.status === 'late_success')
+                            const allLeave = entry.results.every((result) => result.status === 'leave')
                             const allSuccess = entry.results.every(isSuccessStatus)
 
                             if (allNormal) return <StatusBadge status="success" label="打卡完成" />
                             if (allLate) return <StatusBadge status="warning" label="补打卡完成" />
-                            if (allSuccess) return <StatusBadge status="warning" label="打卡/补打卡完成" />
+                            if (allLeave) return <StatusBadge status="info" label="已请假" />
+                            if (allSuccess) return <StatusBadge status="success" label="全部正常完成" />
                             if (entry.results.some(isSuccessStatus)) return <StatusBadge status="warning" label="部分成功" />
                             return <StatusBadge status="error" label="打卡失败" />
                           })()}
@@ -311,13 +314,14 @@ export default function HistoryModule() {
                               {entry.results.map((result, index) => {
                                 const isNormal = result.status === 'success'
                                 const isLate = result.status === 'late_success'
-                                const iconColor = isNormal ? 'text-green-400' : isLate ? 'text-amber-300' : 'text-red-300'
-                                const textColor = isNormal ? 'text-green-300/80' : isLate ? 'text-amber-200/80' : 'text-red-200/80'
-                                const label = isNormal ? '打卡完成' : isLate ? '补打卡完成' : result.message
+                                const isLeave = result.status === 'leave'
+                                const iconColor = isNormal ? 'text-green-400' : isLeave ? 'text-violet-300' : isLate ? 'text-amber-300' : 'text-red-300'
+                                const textColor = isNormal ? 'text-green-300/80' : isLeave ? 'text-violet-200/80' : isLate ? 'text-amber-200/80' : 'text-red-200/80'
+                                const label = isNormal ? '打卡完成' : isLate ? '补打卡完成' : isLeave ? (result.message || '已请假') : result.message
 
                                 return (
                                   <div key={index} className="flex items-center gap-2 py-1 text-xs">
-                                    {isNormal || isLate ? (
+                                    {isNormal || isLate || isLeave ? (
                                       <CheckCircle2 size={12} strokeWidth={1.8} className={`${iconColor} shrink-0`} />
                                     ) : (
                                       <XCircle size={12} strokeWidth={1.8} className={`${iconColor} shrink-0`} />

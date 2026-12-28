@@ -9,6 +9,7 @@ import { readCurrentProxy, enableLocalProxy, restoreProxy, type ProxySnapshot } 
 
 const PROXY_PORT = 8888
 const WEB_UI_PORT = 8889
+const ALLOW_HOSTS_REGEX = '^(simp\\.csuft\\.edu\\.cn|mitm\\.it)(:\\d+)?$'
 
 export const captureEvents = new EventEmitter<{
   progress: [event: CaptureProgressEvent]
@@ -299,13 +300,15 @@ async function spawnMitmdump(mitmdumpPath: string, addonPath: string, jsonlPath:
   const t0 = now()
 
   mitmProcess = spawn(mitmdumpPath, [
+    '--listen-host', '127.0.0.1',
     '--listen-port', String(PROXY_PORT),
-    '--set', 'block_global=false',
+    '--allow-hosts', ALLOW_HOSTS_REGEX,
     '-s', addonPath,
   ], {
     cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
-    shell: true,
+    shell: false,
+    windowsHide: true,
     env: {
       ...process.env,
       CSUFT_OPENID_CAPTURE_FILE: jsonlPath,
@@ -356,14 +359,17 @@ async function spawnMitmweb(mitmwebPath: string, addonPath: string, jsonlPath: s
   }
 
   mitmProcess = spawn(mitmwebPath, [
+    '--listen-host', '127.0.0.1',
     '--listen-port', String(PROXY_PORT),
+    '--web-host', '127.0.0.1',
     '--web-port', String(WEB_UI_PORT),
-    '--set', 'block_global=false',
+    '--allow-hosts', ALLOW_HOSTS_REGEX,
     '-s', addonPath,
   ], {
     cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
-    shell: true,
+    shell: false,
+    windowsHide: true,
     env: {
       ...process.env,
       CSUFT_OPENID_CAPTURE_FILE: jsonlPath,

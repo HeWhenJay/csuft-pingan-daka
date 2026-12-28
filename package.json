@@ -5,12 +5,14 @@
   "main": "dist/main/index.js",
   "type": "module",
   "scripts": {
+    "dev": "vite",
     "typecheck": "tsc --noEmit",
+    "test": "node scripts/run-tests.mjs",
     "build": "vite build",
     "build:launcher": "cmd /c scripts\\compile-launcher.bat",
     "pack:electron": "electron-builder --config electron-builder.yml",
     "pack": "npm run build:launcher && npm run pack:electron && node scripts/post-pack.mjs",
-    "dist": "npm run typecheck && npm run build && npm run pack"
+    "dist": "npm run typecheck && npm test && npm run build && npm run pack"
   },
   "dependencies": {
     "axios": "^1.13.6",

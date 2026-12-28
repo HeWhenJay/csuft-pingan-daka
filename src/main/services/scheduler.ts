@@ -68,29 +68,39 @@ export function getSchedulerStatus(): { enabled: boolean; nextRunAt: string | nu
 function computeNextRun(time: string, daysOfWeek: number[]): void {
   const [hour, minute] = time.split(':').map(Number)
   const now = new Date()
-  // 兼容旧数据中可能存在的空数组
+  // Align next-run calculation with Asia/Shanghai (UTC+8), matching node-cron timezone
+  const shanghaiMs = now.getTime() + 8 * 3_600_000
+  const shanghaiNow = new Date(shanghaiMs)
   const days = daysOfWeek.length > 0 ? [...daysOfWeek] : [0, 1, 2, 3, 4, 5, 6]
-  const today = now.getDay()
+  const today = shanghaiNow.getUTCDay()
+  const nowHour = shanghaiNow.getUTCHours()
+  const nowMinute = shanghaiNow.getUTCMinutes()
   const sorted = days.sort((a, b) => a - b)
   let nextDay = sorted.find((d) =>
     d > today ||
-    (d === today && (now.getHours() < hour || (now.getHours() === hour && now.getMinutes() < minute)))
+    (d === today && (nowHour < hour || (nowHour === hour && nowMinute < minute)))
   )
   if (nextDay === undefined) nextDay = sorted[0]
 
   let daysUntil = nextDay - today
   if (daysUntil <= 0) {
-    if (today === nextDay && (now.getHours() < hour || (now.getHours() === hour && now.getMinutes() < minute))) {
+    if (today === nextDay && (nowHour < hour || (nowHour === hour && nowMinute < minute))) {
       daysUntil = 0
     } else {
       daysUntil += 7
     }
   }
 
-  const next = new Date(now)
-  next.setDate(next.getDate() + daysUntil)
-  next.setHours(hour, minute, 0, 0)
-  nextRunAt = next.toISOString()
+  const nextShanghaiUtc = Date.UTC(
+    shanghaiNow.getUTCFullYear(),
+    shanghaiNow.getUTCMonth(),
+    shanghaiNow.getUTCDate() + daysUntil,
+    hour - 8,
+    minute,
+    0,
+    0,
+  )
+  nextRunAt = new Date(nextShanghaiUtc).toISOString()
 
   setSchedule({ ...getSchedule(), nextRunAt })
 }
@@ -182,6 +192,16 @@ async function executeScheduledCheckIn(): Promise<void> {
     }
   })
 
+  events.on('leave', (openid, statusName) => {
+    const existing = results.find((r) => r.openId === openid)
+    if (existing) {
+      existing.status = 'leave'
+      existing.success = true
+      existing.message = `${statusName || '请假'}（无需签到）`
+      existing.updatedAt = new Date().toISOString()
+    }
+  })
+
   events.on('cancelled', (openid) => {
     const existing = results.find((r) => r.openId === openid)
     if (existing) {
@@ -242,10 +262,14 @@ async function executeScheduledCheckIn(): Promise<void> {
   if (settings.enableNotifications && Notification.isSupported()) {
     const normalCount = results.filter((r) => r.status === 'success').length
     const lateCount = results.filter((r) => r.status === 'late_success').length
-    const failCount = results.filter((r) => r.status !== 'success' && r.status !== 'late_success').length
+    const leaveCount = results.filter((r) => r.status === 'leave').length
+    const failCount = results.filter(
+      (r) => r.status !== 'success' && r.status !== 'late_success' && r.status !== 'leave',
+    ).length
     const parts: string[] = []
     if (normalCount > 0) parts.push(`${normalCount} 个打卡完成`)
     if (lateCount > 0) parts.push(`${lateCount} 个补打卡完成`)
+    if (leaveCount > 0) parts.push(`${leaveCount} 个已请假`)
     if (failCount > 0) parts.push(`${failCount} 个失败`)
     const body = parts.join('，') || '签到完成'
     new Notification({ title: 'CSUFT Safe Checkin', body, icon: getIconPath() }).show()

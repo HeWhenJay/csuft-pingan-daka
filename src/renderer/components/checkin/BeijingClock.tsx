@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
-import { landscape } from '../../../../../shared-ui/landscape'
+import { landscape } from '@shared/landscape'
 import { CalendarDays } from 'lucide-react'
 
 const zone = 'Asia/Shanghai'

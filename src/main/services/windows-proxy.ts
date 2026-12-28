@@ -11,14 +11,19 @@ export interface ProxySnapshot {
 
 const REG_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
 
+export function parseRegQueryValue(stdout: string, name: string): string | null {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = stdout.match(new RegExp(`^\\s*${escaped}\\s+REG_\\w+\\s+(.+)$`, 'im'))
+  return match ? match[1].trim() : null
+}
+
 async function regRead(name: string): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync('reg', ['query', REG_KEY, '/v', name], {
       windowsHide: true,
       timeout: 1000,
     })
-    const match = stdout.match(new RegExp(`${name}\\s+REG_\\\\w+\\s+(.+)`))
-    return match ? match[1].trim() : null
+    return parseRegQueryValue(stdout, name)
   } catch {
     return null
   }

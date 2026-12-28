@@ -148,6 +148,18 @@ export function registerCheckInIpc(getWindow: () => BrowserWindow | null): void 
       }
     })
 
+    events.on('leave', (openid, statusName) => {
+      const message = `${statusName || '请假'}（无需签到）`
+      sendProgress(win, 'leave', openid, message)
+      const r = results.find((r) => r.openId === openid)
+      if (r) {
+        r.status = 'leave'
+        r.success = true
+        r.message = message
+        r.updatedAt = new Date().toISOString()
+      }
+    })
+
     events.on('finish', (openid) => {
       sendProgress(win, 'finish', openid, '处理完成')
       // Fallback: if status is still pending/running, mark as failed
@@ -185,10 +197,14 @@ export function registerCheckInIpc(getWindow: () => BrowserWindow | null): void 
       if (settings.enableNotifications && Notification.isSupported()) {
         const normalCount = results.filter((r) => r.status === 'success').length
         const lateCount = results.filter((r) => r.status === 'late_success').length
-        const failCount = results.filter((r) => r.status !== 'success' && r.status !== 'late_success').length
+        const leaveCount = results.filter((r) => r.status === 'leave').length
+        const failCount = results.filter(
+          (r) => r.status !== 'success' && r.status !== 'late_success' && r.status !== 'leave',
+        ).length
         const parts: string[] = []
         if (normalCount > 0) parts.push(`${normalCount} 个打卡完成`)
         if (lateCount > 0) parts.push(`${lateCount} 个补打卡完成`)
+        if (leaveCount > 0) parts.push(`${leaveCount} 个已请假`)
         if (failCount > 0) parts.push(`${failCount} 个失败`)
         const body = parts.join('，') || '签到完成'
         new Notification({ title: 'CSUFT Safe Checkin', body, icon: getIconPath() }).show()

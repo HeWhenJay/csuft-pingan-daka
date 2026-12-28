@@ -5,6 +5,28 @@ import { createHash } from 'node:crypto';
 
 import * as types from './types';
 
+// Bypass local/system HTTP(S) proxy env vars so active capture/VPN proxies never hijack school requests.
+const schoolAxios = axios.create({
+    proxy: false,
+});
+
+export function isLeaveRecordStatus(
+    recordStatus: Pick<types.RecordStatus, 'signStatus' | 'signStatusName'> | null | undefined,
+    taskDetail?: Pick<types.TaskInfo, 'leaveFlag'> | null,
+): boolean {
+    if (!recordStatus) {
+        return Boolean(taskDetail?.leaveFlag);
+    }
+    if (recordStatus.signStatus === 0) {
+        return false;
+    }
+    const statusName = (recordStatus.signStatusName ?? '').trim();
+    if (recordStatus.signStatus === 2 || statusName.includes('请假')) {
+        return true;
+    }
+    return Boolean(taskDetail?.leaveFlag);
+}
+
 export function md5(data: string): string {
     return createHash('md5').update(data).digest('hex');
 }
@@ -123,7 +145,7 @@ export class unsafeDorm {
         /** img is png file in base64, already have header data:image/png;base64, */
         img: string;
     }> {
-        const request = await axios.get(
+        const request = await schoolAxios.get(
             `${this.baseUrl}${constant.CAPTCHA_API_URL}`,
             {
                 headers: {
@@ -161,7 +183,7 @@ export class unsafeDorm {
 
         console.log(postBody);
 
-        const request = await axios.post(
+        const request = await schoolAxios.post(
             `${this.baseUrl}${constant.LOGIN_API_URL}`,
             postBody,
             {
@@ -187,7 +209,7 @@ export class unsafeDorm {
     }
 
     async signInWithOpenId() {
-        const request = await axios.post(
+        const request = await schoolAxios.post(
             `${this.baseUrl}${constant.LOGIN_API_URL}`,
             {
                 // 000000 is the default now.
@@ -285,7 +307,7 @@ export class unsafeDorm {
 
         const requestUrl = `${this.baseUrl}${constant.LIST_TASK_API_URL}?current=${currentPage}&size=${pageSize}`;
 
-        const request = await axios.get(requestUrl, {
+        const request = await schoolAxios.get(requestUrl, {
             headers: {
                 'User-Agent': this.userAgent,
                 Authorization: `Basic ${constant.BASE_TOKEN_FOR_AUTHORIZATION}`,
@@ -315,7 +337,7 @@ export class unsafeDorm {
 
         const requestUrl = `${this.baseUrl}${constant.GET_TASK_API_URL}?taskId=${taskId}`;
 
-        const request = await axios.get(requestUrl, {
+        const request = await schoolAxios.get(requestUrl, {
             headers: {
                 'User-Agent': this.userAgent,
                 Authorization: `Basic ${constant.BASE_TOKEN_FOR_AUTHORIZATION}`,
@@ -351,7 +373,7 @@ export class unsafeDorm {
 
         const requestUrl = `${this.baseUrl}${constant.GET_RECORD_STATUS_API_URL}?taskId=${taskId}`;
 
-        const request = await axios.get(requestUrl, {
+        const request = await schoolAxios.get(requestUrl, {
             headers: {
                 'User-Agent': this.userAgent,
                 'Flysource-Sign': this.calcSignHeader(
@@ -406,6 +428,18 @@ export class unsafeDorm {
         // Check Record Status
 
         const recordStatus = await this.getRecordStatus(taskId);
+
+        if (recordStatus.signStatus === 0) {
+            throw new Error(
+                'Record is already signed, no need to submit again.',
+            );
+        }
+
+        if (isLeaveRecordStatus(recordStatus, this.taskList[taskId])) {
+            throw new Error(
+                `Record is marked as leave (${recordStatus.signStatusName || '请假'}), no need to submit sign record.`,
+            );
+        }
 
         if (recordStatus.signStatus != 3) {
             throw new Error(
@@ -501,7 +535,7 @@ export class unsafeDorm {
 
         const requestUrl = `${this.baseUrl}${constant.SIGN_RECORD_API_URL}`;
 
-        const request = await axios.post(requestUrl, stuSignData, {
+        const request = await schoolAxios.post(requestUrl, stuSignData, {
             headers: {
                 'Content-Type': 'application/json',
                 'User-Agent': this.userAgent,
@@ -518,7 +552,10 @@ export class unsafeDorm {
         });
 
         if (!request.data.success) {
-            throw new Error(`Failed to sign record, message: ${request.data}`);
+            const detail = typeof request.data?.msg === 'string' && request.data.msg.trim()
+                ? request.data.msg.trim()
+                : JSON.stringify(request.data);
+            throw new Error(`Failed to sign record, message: ${detail}`);
         }
 
         const recheckRecordStatus = await this.getRecordStatus(taskId);

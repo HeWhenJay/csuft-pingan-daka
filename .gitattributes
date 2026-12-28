@@ -1,0 +1,6 @@
+# Windows batch scripts must use CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Unix shell scripts must use LF
+*.sh text eol=lf
