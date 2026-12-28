@@ -10,17 +10,18 @@ on:
         options:
           - android
           - desktop-electron
+          - ios
       tag:
-        description: 'Release tag (android-vX.Y.Z or desktop-vX.Y.Z)'
+        description: 'Release tag (android-vX.Y.Z, desktop-vX.Y.Z or ios-vX.Y.Z)'
         required: true
         type: string
       ref:
-        description: 'Branch or tag to checkout (defaults to android or desktop-electron)'
+        description: 'Branch or tag to checkout (defaults to android, desktop-electron or ios)'
         required: false
         type: string
         default: ''
       prerelease:
-        description: 'Mark release as pre-release (always --latest=false)'
+        description: 'Mark release as pre-release (always --latest=false; iOS is always prerelease)'
         required: false
         type: boolean
         default: false
@@ -39,6 +40,13 @@ permissions:
 concurrency:
   group: clients-cd-${{ inputs.target }}-${{ inputs.tag }}
   cancel-in-progress: false
+
+env:
+  MITMPROXY_VERSION: '12.3.2'
+  MITMPROXY_WIN_URL: 'https://downloads.mitmproxy.org/12.3.2/mitmproxy-12.3.2-windows-x86_64.zip'
+  MITMPROXY_WIN_SHA256: '7c0df697f90f2205b506ce35615cab37573ea689ae2d6bcafd332e8754cd228f'
+  MITMPROXY_MAC_URL: 'https://downloads.mitmproxy.org/12.3.2/mitmproxy-12.3.2-macos-arm64.tar.gz'
+  MITMPROXY_MAC_SHA256: '4ed01ce49be12ba56c0f07f209fd720bfaeab97309e8567709b02078b2971bd8'
 
 jobs:
   validate:
@@ -81,6 +89,16 @@ jobs:
             CHECKOUT_REF="${INPUT_REF:-desktop-electron}"
             if [ "$CHECKOUT_REF" != "desktop-electron" ] && ! [[ "$CHECKOUT_REF" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
               echo "::error::Invalid Desktop checkout ref '$CHECKOUT_REF'. Allowed: 'desktop-electron' or 'desktop-vX.Y.Z' tag."
+              exit 1
+            fi
+          elif [ "$INPUT_TARGET" = "ios" ]; then
+            if ! [[ "$INPUT_TAG" =~ ^ios-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid iOS tag '$INPUT_TAG'. Expected: ios-vX.Y.Z"
+              exit 1
+            fi
+            CHECKOUT_REF="${INPUT_REF:-ios}"
+            if [ "$CHECKOUT_REF" != "ios" ] && ! [[ "$CHECKOUT_REF" =~ ^ios-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid iOS checkout ref '$CHECKOUT_REF'. Allowed: 'ios' or 'ios-vX.Y.Z' tag."
               exit 1
             fi
           else
@@ -349,8 +367,8 @@ jobs:
             exit 1
           fi
 
-  build-desktop:
-    name: Build Desktop Electron (${{ needs.validate.outputs.tag }})
+  build-desktop-windows:
+    name: Build Desktop Windows (${{ needs.validate.outputs.tag }})
     needs: validate
     if: needs.validate.outputs.target == 'desktop-electron'
     runs-on: windows-latest
@@ -358,10 +376,6 @@ jobs:
       contents: read
     outputs:
       commit_sha: ${{ steps.gitsha.outputs.sha }}
-    env:
-      MITMPROXY_VERSION: '12.3.2'
-      MITMPROXY_URL: 'https://downloads.mitmproxy.org/12.3.2/mitmproxy-12.3.2-windows-x86_64.zip'
-      MITMPROXY_SHA256: '7c0df697f90f2205b506ce35615cab37573ea689ae2d6bcafd332e8754cd228f'
     steps:
       - name: Checkout desktop-electron branch/ref
         uses: actions/checkout@v4
@@ -403,12 +417,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
           New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 
-          Write-Host "Downloading mitmproxy $env:MITMPROXY_VERSION from $env:MITMPROXY_URL"
-          Invoke-WebRequest -Uri $env:MITMPROXY_URL -OutFile $zipPath -UseBasicParsing
+          Write-Host "Downloading mitmproxy $env:MITMPROXY_VERSION from $env:MITMPROXY_WIN_URL"
+          Invoke-WebRequest -Uri $env:MITMPROXY_WIN_URL -OutFile $zipPath -UseBasicParsing
 
           $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -ne $env:MITMPROXY_SHA256) {
-            throw "mitmproxy SHA-256 mismatch! Expected: $env:MITMPROXY_SHA256, Actual: $actualHash"
+          if ($actualHash -ne $env:MITMPROXY_WIN_SHA256) {
+            throw "mitmproxy SHA-256 mismatch! Expected: $env:MITMPROXY_WIN_SHA256, Actual: $actualHash"
           }
           Write-Host "SHA-256 verified: $actualHash"
 
@@ -449,10 +463,8 @@ jobs:
           CSUFT_REQUIRE_MITMPROXY: '1'
         run: npm run pack
 
-      - name: Audit archive and generate SHA256SUMS.txt & release notes
+      - name: Audit Windows archive
         shell: pwsh
-        env:
-          TAG: ${{ needs.validate.outputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
           $archiveName = 'CSUFT-Safe-Checkin-Complete-Package.7z'
@@ -478,55 +490,192 @@ jobs:
             }
           }
           foreach ($mustExcludePattern in @(
-            '(?m)(?:^|[\\/])\.env\r?$',
-            '(?m)(?:^|[\\/])captured-openids\.jsonl\r?$',
-            '(?m)(?:^|[\\/])wmpf-debugger(?:[\\/]|\r?$)'
+            '(?m)(?:^|\s|[\\/])\.env\r?$',
+            '(?m)(?:^|\s|[\\/])captured-openids\.jsonl\r?$',
+            '(?m)(?:^|\s|[\\/])wmpf-debugger(?:[\\/]|\r?$)'
           )) {
             if ($listingText -match $mustExcludePattern) {
               throw "Archive audit failed: unexpected sensitive/residual entry matched '$mustExcludePattern'"
             }
           }
 
-          $hash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $shaPath = Join-Path $PWD 'release\SHA256SUMS.txt'
-          [System.IO.File]::WriteAllText($shaPath, "$hash  $archiveName`n", [System.Text.UTF8Encoding]::new($false))
-          Get-Content $shaPath
-
-          $notes = @"
-          ## CSUFT 平安打卡 Windows Electron 桌面客户端 $env:TAG
-
-          - **分支定位**：``desktop-electron`` 社区衍生 Windows 桌面客户端（不会抢占 ``main`` 主线的 Latest Release 指针）。
-          - **内置抓包环境**：已集成官方 ``mitmproxy $env:MITMPROXY_VERSION``（``mitmdump.exe`` / ``mitmweb.exe``，下载阶段已通过 SHA-256 校验），且已内置仅拦截 ``simp.csuft.edu.cn`` / ``mitm.it`` 与系统代理自动还原修复。
-          - **使用方法**：完整解压 ``CSUFT-Safe-Checkin-Complete-Package.7z`` 后双击根目录 ``CSUFT-Safe-Checkin.exe``（请勿单独移动 exe）。
-          - **校验清单**：请对照 ``SHA256SUMS.txt`` 核对压缩包完整性。
-          "@
-          $notesPath = Join-Path $PWD 'release\release-notes.md'
-          [System.IO.File]::WriteAllText($notesPath, $notes, [System.Text.UTF8Encoding]::new($false))
-
-      - name: Upload Desktop build artifacts
+      - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-release-dist
+          name: desktop-windows-dist
+          path: release/CSUFT-Safe-Checkin-Complete-Package.7z
+          retention-days: 1
+          if-no-files-found: error
+
+  build-desktop-macos:
+    name: Build Desktop macOS (${{ needs.validate.outputs.tag }})
+    needs: validate
+    if: needs.validate.outputs.target == 'desktop-electron'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout desktop-electron branch/ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.checkout_ref }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies, typecheck, test & build
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Download, verify & safely extract mitmproxy.app (arm64)
+        run: |
+          set -euo pipefail
+          TAR_PATH="${RUNNER_TEMP}/mitmproxy-${MITMPROXY_VERSION}-macos-arm64.tar.gz"
+          EXTRACT_DIR="${RUNNER_TEMP}/mitmproxy-mac-extract"
+          DEST_APP="tools/mitmproxy/mitmproxy.app"
+
+          rm -rf "$EXTRACT_DIR" "$DEST_APP"
+          mkdir -p "$EXTRACT_DIR" "tools/mitmproxy"
+
+          echo "Downloading mitmproxy ${MITMPROXY_VERSION} from ${MITMPROXY_MAC_URL}"
+          curl -fsSL -o "$TAR_PATH" "$MITMPROXY_MAC_URL"
+
+          ACTUAL_SHA256="$(shasum -a 256 "$TAR_PATH" | awk '{print $1}')"
+          if [ "$ACTUAL_SHA256" != "$MITMPROXY_MAC_SHA256" ]; then
+            echo "::error::mitmproxy SHA-256 mismatch! Expected: ${MITMPROXY_MAC_SHA256}, Actual: ${ACTUAL_SHA256}"
+            exit 1
+          fi
+          echo "SHA-256 verified: ${ACTUAL_SHA256}"
+
+          # Audit tarball entries against path traversal and unsafe links before extracting
+          python3 - "$TAR_PATH" "$EXTRACT_DIR" <<'PY'
+          import os
+          import sys
+          import tarfile
+
+          tar_path, extract_root = sys.argv[1], os.path.realpath(sys.argv[2])
+          with tarfile.open(tar_path, 'r:gz') as tf:
+              for m in tf.getmembers():
+                  if m.name.startswith('/') or '..' in m.name.split('/'):
+                      raise SystemExit(f'Unsafe tar member path: {m.name}')
+                  dest = os.path.realpath(os.path.join(extract_root, m.name))
+                  if dest != extract_root and not dest.startswith(extract_root + os.sep):
+                      raise SystemExit(f'Path traversal detected: {m.name}')
+                  if m.issym() or m.islnk():
+                      link_target = os.path.realpath(os.path.join(os.path.dirname(dest), m.linkname))
+                      if link_target != extract_root and not link_target.startswith(extract_root + os.sep):
+                          raise SystemExit(f'Unsafe link target in tar: {m.name} -> {m.linkname}')
+          PY
+
+          tar -xzf "$TAR_PATH" -C "$EXTRACT_DIR"
+          if [ ! -d "${EXTRACT_DIR}/mitmproxy.app" ]; then
+            echo "::error::mitmproxy.app directory not found after extraction"
+            exit 1
+          fi
+          mv "${EXTRACT_DIR}/mitmproxy.app" "$DEST_APP"
+
+          for bin_name in mitmdump mitmweb; do
+            bin_path="${DEST_APP}/Contents/MacOS/${bin_name}"
+            if [ ! -f "$bin_path" ] || [ ! -x "$bin_path" ]; then
+              echo "::error::Missing or non-executable ${bin_path}"
+              exit 1
+            fi
+            echo "Verified executable: ${bin_path}"
+          done
+
+      - name: Package macOS dmg & zip (arm64)
+        run: npm run pack:mac
+
+      - name: Audit macOS artifacts
+        run: |
+          set -euo pipefail
+          DMG_PATH="$(find release -maxdepth 1 -name 'CSUFT-Safe-Checkin-*-mac-arm64.dmg' | head -n 1)"
+          ZIP_PATH="$(find release -maxdepth 1 -name 'CSUFT-Safe-Checkin-*-mac-arm64.zip' | head -n 1)"
+
+          if [ -z "$DMG_PATH" ] || [ ! -s "$DMG_PATH" ]; then
+            echo "::error::Expected macOS .dmg artifact not found or empty"
+            exit 1
+          fi
+          if [ -z "$ZIP_PATH" ] || [ ! -s "$ZIP_PATH" ]; then
+            echo "::error::Expected macOS .zip artifact not found or empty"
+            exit 1
+          fi
+
+          ZIP_LIST="$(unzip -Z1 "$ZIP_PATH")"
+          for must_have in \
+            'CSUFT-Safe-Checkin.app/Contents/Resources/tools/mitm/openid-capture-addon.py' \
+            'CSUFT-Safe-Checkin.app/Contents/Resources/tools/mitmproxy/mitmproxy.app/Contents/MacOS/mitmdump' \
+            'CSUFT-Safe-Checkin.app/Contents/Resources/tools/mitmproxy/mitmproxy.app/Contents/MacOS/mitmweb'; do
+            if ! printf '%s\n' "$ZIP_LIST" | grep -Fxq "$must_have"; then
+              echo "::error::macOS archive audit failed: missing '$must_have'"
+              exit 1
+            fi
+          done
+
+          if printf '%s\n' "$ZIP_LIST" | grep -Eq '(^|/)\.env$|(^|/)captured-openids\.jsonl$|(^|/)wmpf-debugger(/|$)|(^|/)__pycache__(/|$)|(^|/)\.DS_Store$'; then
+            echo "::error::macOS archive audit failed: unexpected sensitive/residual entry"
+            exit 1
+          fi
+
+          echo "Verified macOS artifacts: $DMG_PATH, $ZIP_PATH"
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-dist
           path: |
-            release/CSUFT-Safe-Checkin-Complete-Package.7z
-            release/SHA256SUMS.txt
-            release/release-notes.md
+            release/CSUFT-Safe-Checkin-*-mac-arm64.dmg
+            release/CSUFT-Safe-Checkin-*-mac-arm64.zip
           retention-days: 1
           if-no-files-found: error
 
   publish-desktop:
     name: Publish Desktop Release (${{ needs.validate.outputs.tag }})
-    needs: [validate, build-desktop]
+    needs: [validate, build-desktop-windows, build-desktop-macos]
     if: needs.validate.outputs.target == 'desktop-electron'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download Desktop build artifacts
+      - name: Download Windows & macOS build artifacts
         uses: actions/download-artifact@v4
         with:
-          name: desktop-release-dist
+          pattern: desktop-*-dist
           path: release-dist
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt & verify
+        working-directory: release-dist
+        run: |
+          set -euo pipefail
+          rm -f SHA256SUMS.txt release-notes.md
+          sha256sum CSUFT-Safe-Checkin-Complete-Package.7z CSUFT-Safe-Checkin-*-mac-arm64.dmg CSUFT-Safe-Checkin-*-mac-arm64.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Generate Release Notes
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          cat > release-dist/release-notes.md <<EOF
+          ## CSUFT 平安打卡 Electron 桌面客户端 ${TAG}（Windows x64 + macOS Apple Silicon）
+
+          - **分支定位**：\`desktop-electron\` 社区衍生双平台桌面客户端（显式 \`--latest=false\`，不会抢占 \`main\` 主线的 Latest Release 指针）。
+          - **内置抓包环境**：已集成官方 \`mitmproxy ${MITMPROXY_VERSION}\`（下载阶段均已通过 SHA-256 校验），内置仅拦截 \`simp.csuft.edu.cn\` / \`mitm.it\` 与系统代理自动还原修复。
+          - **Windows x64**：完整解压 \`CSUFT-Safe-Checkin-Complete-Package.7z\` 后双击根目录 \`CSUFT-Safe-Checkin.exe\`（请勿单独移动 exe）。
+          - **macOS Apple Silicon (arm64)**：下载 \`.dmg\` 拖入「应用程序」或解压 \`.zip\` 运行（Intel Mac 请使用 \`main\` 分支 Web 控制台）。
+          - **macOS 首次打开 Gatekeeper 提示处理**：由于使用 ad-hoc 本地签名，首次打开若提示「已损坏」或「无法验证开发者」，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行：
+            \`\`\`bash
+            xattr -cr /Applications/CSUFT-Safe-Checkin.app
+            \`\`\`
+          - **校验清单**：请对照 \`SHA256SUMS.txt\` 核对所有产物完整性。
+          EOF
 
       - name: Publish Desktop GitHub Release (never Latest)
         env:
@@ -535,13 +684,10 @@ jobs:
           TAG: ${{ needs.validate.outputs.tag }}
           MODE: ${{ needs.validate.outputs.mode }}
           IS_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
-          COMMIT_SHA: ${{ needs.build-desktop.outputs.commit_sha }}
+          COMMIT_SHA: ${{ needs.build-desktop-windows.outputs.commit_sha }}
         run: |
           set -euo pipefail
-          ASSETS=(
-            "release-dist/CSUFT-Safe-Checkin-Complete-Package.7z"
-            "release-dist/SHA256SUMS.txt"
-          )
+          mapfile -t ASSETS < <(find release-dist -maxdepth 1 -type f ! -name 'release-notes.md' | sort)
 
           set +e
           VIEW_ERR="$(gh release view "$TAG" 2>&1 >/dev/null)"
@@ -578,7 +724,182 @@ jobs:
             gh release create "$TAG" \
               "${TARGET_ARGS[@]}" \
               "${PRERELEASE_ARGS[@]}" \
-              --title "CSUFT 平安打卡 Windows 桌面端 ${TAG}" \
+              --title "CSUFT 平安打卡桌面端 ${TAG}" \
+              --notes-file release-dist/release-notes.md \
+              "${ASSETS[@]}"
+          else
+            echo "::error::gh release view failed unexpectedly (rc=$VIEW_RC): $VIEW_ERR"
+            exit 1
+          fi
+
+  build-ios:
+    name: Build iOS Unsigned IPA (${{ needs.validate.outputs.tag }})
+    needs: validate
+    if: needs.validate.outputs.target == 'ios'
+    runs-on: macos-15
+    permissions:
+      contents: read
+    outputs:
+      commit_sha: ${{ steps.gitsha.outputs.sha }}
+    steps:
+      - name: Checkout ios branch/ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.checkout_ref }}
+
+      - name: Record checked-out commit SHA
+        id: gitsha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies & run checks
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test
+          npm run cap:sync
+          test -f ios/App/CapApp-SPM/Package.swift
+          test ! -f ios/App/Podfile
+          test -f ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme
+          ruby -rrexml/document -e 'REXML::Document.new(File.read("ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme"))'
+
+      - name: Build unsigned iOS app (arm64 Release)
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          SHORT_VERSION="${TAG#ios-v}"
+          SHORT_VERSION="${SHORT_VERSION%%-*}"
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ARCHS=arm64 \
+            MARKETING_VERSION="${SHORT_VERSION}" \
+            -derivedDataPath build/DerivedData \
+            build
+
+      - name: Package & verify unsigned IPA
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP_PATH"
+
+          rm -rf build/ipa release-dist
+          mkdir -p build/ipa/Payload release-dist
+          cp -R "$APP_PATH" build/ipa/Payload/App.app
+
+          OUT_IPA="pingan-checkin-iOS-${TAG}-unsigned.ipa"
+          (cd build/ipa && zip -qry "../../release-dist/${OUT_IPA}" Payload)
+
+          test -s "release-dist/${OUT_IPA}"
+          ls -lh "release-dist/${OUT_IPA}"
+          unzip -l "release-dist/${OUT_IPA}" | grep -q 'Payload/App.app/Info.plist'
+          unzip -l "release-dist/${OUT_IPA}" | grep -q 'Payload/App.app/public/index.html'
+          if unzip -l "release-dist/${OUT_IPA}" | grep -qE '_CodeSignature|embedded\.mobileprovision'; then
+            echo "::error::Unexpected signature artifacts found in unsigned IPA"
+            exit 1
+          fi
+
+      - name: Generate SHA256SUMS.txt & release notes
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd release-dist
+          shasum -a 256 *.ipa > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+
+          cat > release-notes.md <<EOF
+          ## 平安打卡 iOS 客户端 ${TAG}（实验性未签名测试版）
+
+          > **重要提示**
+          > - 本安装包为 **实验性未签名 IPA（Unsigned IPA）**，**尚未在 iOS 真机上实测**，强制标记为 Pre-release。
+          > - iOS 系统不允许直接安装未签名应用，请使用 **AltStore / SideStore / Sideloadly / TrollStore** 侧载安装，或通过 **Xcode** 自签名后安装到真机。
+          > - 如遇到界面、网络或安全区适配问题，欢迎反馈；正式日常使用建议配合 \`main\` 分支 Web 控制台或 \`android\` 分支客户端。
+
+          - **分支定位**：\`ios\` 实验性独立客户端分支（\`--prerelease --latest=false\`，不会抢占 \`main\` 主线的 Latest Release 指针）。
+          - **校验清单**：请对照 \`SHA256SUMS.txt\` 核对 \`.ipa\` 文件完整性。
+          EOF
+
+      - name: Upload iOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-release-dist
+          path: release-dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-ios:
+    name: Publish iOS Pre-release (${{ needs.validate.outputs.tag }})
+    needs: [validate, build-ios]
+    if: needs.validate.outputs.target == 'ios'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download iOS build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-release-dist
+          path: release-dist
+
+      - name: Publish iOS GitHub Pre-release (never Latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          MODE: ${{ needs.validate.outputs.mode }}
+          COMMIT_SHA: ${{ needs.build-ios.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(release-dist/*.ipa release-dist/SHA256SUMS.txt)
+
+          set +e
+          VIEW_ERR="$(gh release view "$TAG" 2>&1 >/dev/null)"
+          VIEW_RC=$?
+          set -e
+          if [ "$VIEW_RC" -eq 0 ]; then
+            echo "Release $TAG already exists; uploading assets with --clobber..."
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          elif printf '%s' "$VIEW_ERR" | grep -qiE 'release not found|not found|HTTP 404'; then
+            if [ "$MODE" = "reupload" ]; then
+              echo "::error::Mode is 'reupload' but release '$TAG' does not exist."
+              exit 1
+            fi
+
+            set +e
+            TAG_ERR="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>&1 >/dev/null)"
+            TAG_RC=$?
+            set -e
+            TARGET_ARGS=()
+            if [ "$TAG_RC" -eq 0 ]; then
+              :
+            elif printf '%s' "$TAG_ERR" | grep -qiE 'Not Found|HTTP 404|404'; then
+              TARGET_ARGS=(--target "$COMMIT_SHA")
+            else
+              echo "::error::gh api tag check failed unexpectedly (rc=$TAG_RC): $TAG_ERR"
+              exit 1
+            fi
+
+            gh release create "$TAG" \
+              "${TARGET_ARGS[@]}" \
+              --prerelease \
+              --latest=false \
+              --title "平安打卡 iOS 客户端 ${TAG} (Experimental Unsigned IPA)" \
               --notes-file release-dist/release-notes.md \
               "${ASSETS[@]}"
           else

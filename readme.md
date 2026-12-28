@@ -222,11 +222,14 @@ npm test
 | :--- | :--- | :--- |
 | **`main`**（当前） | **跨平台本地 Web 控制台** | **推荐优先使用**：零 Python 依赖、单域名精准 OpenID 抓包、90 天热力图与 macOS/Windows 系统级定时托管 |
 | [`android`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/android) | **React + Capacitor Android 客户端** | 手机端单账号/批量手动签到与状态检查（不含抓包与后台定时，可配合 `main` 抓包拿到 OpenID 后使用） |
-| [`desktop-electron`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/desktop-electron) | **Windows Electron 便携桌面端** | 社区衍生桌面窗口客户端（托盘常驻 + 外置 mitmproxy 抓包） |
+| [`desktop-electron`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/desktop-electron) | **Windows x64 + macOS Apple Silicon (arm64) 桌面端** | 社区衍生双平台桌面窗口客户端（托盘常驻 + 内置 mitmproxy 抓包） |
+| [`ios`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/ios) | **React + Capacitor 8 iOS 客户端（实验性）** | 实验性未签名 IPA（需 AltStore / SideStore / Sideloadly / TrollStore 或 Xcode 自签侧载，尚未经真机实测） |
 
 > **Release 与 Tag 规范（CI/CD）**：
 > - `v*`（如 `v2.0.0`）：由 `main` 分支触发 `Main Console CD`，自动发布跨平台预构建压缩包与 `SHA256SUMS.txt` 并更新 **Latest Release**；
-> - `android-v*` / `desktop-v*`：由对应独立分支自动构建并发布独立 Release（显式设置 `--latest=false`，不覆盖主线 Latest）；亦可在 GitHub Actions 中通过 `main` 分支的 `Client Branches CD Dispatch` 手动触发构建或补传产物。
+> - `android-v*` / `desktop-v*`：由对应独立分支自动构建并发布独立 Release（显式设置 `--latest=false`，不覆盖主线 Latest）；
+> - `ios-v*`：由 `ios` 分支自动构建实验性未签名 `.ipa` 并强制以 Pre-release（`--prerelease --latest=false`）发布；
+> - 亦可在 GitHub Actions 中通过 `main` 分支的 `Client Branches CD Dispatch` 手动触发上述各分支的构建或补传产物。
 
 ---
 
