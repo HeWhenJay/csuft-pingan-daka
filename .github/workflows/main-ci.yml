@@ -1,0 +1,55 @@
+name: Main Console CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: main-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-build:
+    name: Build, Test & Packaging Audit (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install root & web dependencies
+        run: npm ci
+
+      - name: Build backend & run unit tests
+        run: npm test
+
+      - name: Build web console
+        run: npm run build:web
+
+      - name: Verify release packaging hygiene & CRLF/LF audit
+        if: runner.os == 'Linux'
+        run: npm run package:release
+
+      - name: Verify Windows batch scripts use CRLF
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($file in @('一键启动.bat', 'run-csuft-unsafe-dorm.cmd')) {
+            $bytes = [System.IO.File]::ReadAllBytes($file)
+            for ($i = 0; $i -lt $bytes.Length; $i++) {
+              if ($bytes[$i] -eq 0x0A -and ($i -eq 0 -or $bytes[$i - 1] -ne 0x0D)) {
+                throw "CRLF check failed for $file"
+              }
+            }
+          }

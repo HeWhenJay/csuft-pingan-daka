@@ -210,6 +210,19 @@ npm test
 | [<img src="https://github.com/HeWhenJay.png?size=64" width="28" height="28" align="absmiddle" alt="HeWhenJay" /> **@HeWhenJay**](https://github.com/HeWhenJay) | 项目维护者；v2.0 控制台界面、零依赖单域名捕获与原生系统定时任务架构 |
 | [<img src="https://github.com/186526.png?size=64" width="28" height="28" align="absmiddle" alt="186526" /> **@186526**](https://github.com/186526) | 上游原项目作者（[186526/csuft-unsafe-dorm](https://github.com/186526/csuft-unsafe-dorm)） |
 | [<img src="https://github.com/AI343948.png?size=64" width="28" height="28" align="absmiddle" alt="AI343948" /> **@AI343948**](https://github.com/AI343948) | 贡献者；修复中文 Windows 下安装根证书弹窗被隐藏及 `certutil` 输出 GBK 乱码问题（[#5](https://github.com/HeWhenJay/csuft-pingan-daka/pull/5)），并定位报告 Windows `.bat`/`.cmd` 批处理 LF 换行解析错位问题 |
+| [<img src="https://github.com/XHuang234.png?size=64" width="28" height="28" align="absmiddle" alt="XHuang234" /> **@XHuang234**](https://github.com/XHuang234) | 贡献者；贡献独立的 React/Capacitor Android 客户端（[`android`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/android) 分支）与 Windows Electron 桌面客户端（[`desktop-electron`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/desktop-electron) 分支），源自 [#7](https://github.com/HeWhenJay/csuft-pingan-daka/pull/7) |
+
+---
+
+## 客户端分支与生态（独立分支维护）
+
+为保持 `main` 分支轻量、零 Python 依赖且开箱即用，社区贡献的独立客户端已在对应分支隔离维护：
+
+| 分支 | 客户端形态 | 适用场景与定位 |
+| :--- | :--- | :--- |
+| **`main`**（当前） | **跨平台本地 Web 控制台** | **推荐优先使用**：零 Python 依赖、单域名精准 OpenID 抓包、90 天热力图与 macOS/Windows 系统级定时托管 |
+| [`android`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/android) | **React + Capacitor Android 客户端** | 手机端单账号/批量手动签到与状态检查（不含抓包与后台定时，可配合 `main` 抓包拿到 OpenID 后使用） |
+| [`desktop-electron`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/desktop-electron) | **Windows Electron 便携桌面端** | 社区衍生桌面窗口客户端（托盘常驻 + 外置 mitmproxy 抓包） |
 
 ---
 
