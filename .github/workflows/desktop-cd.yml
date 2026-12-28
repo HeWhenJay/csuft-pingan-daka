@@ -1,0 +1,296 @@
+name: Desktop Electron CD
+
+on:
+  push:
+    tags:
+      - 'desktop-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. desktop-v2.0.0; defaults to desktop-v<package.json version>)'
+        required: false
+        type: string
+        default: ''
+      prerelease:
+        description: 'Mark release as pre-release (always --latest=false)'
+        required: false
+        type: boolean
+        default: false
+      mode:
+        description: 'Release mode'
+        required: false
+        type: choice
+        options:
+          - release
+          - reupload
+        default: release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-cd-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  MITMPROXY_VERSION: '12.3.2'
+  MITMPROXY_URL: 'https://downloads.mitmproxy.org/12.3.2/mitmproxy-12.3.2-windows-x86_64.zip'
+  MITMPROXY_SHA256: '7c0df697f90f2205b506ce35615cab37573ea689ae2d6bcafd332e8754cd228f'
+
+jobs:
+  build:
+    name: Build & Package Windows Electron App
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      mode: ${{ steps.meta.outputs.mode }}
+      commit_sha: ${{ github.sha }}
+    steps:
+      - name: Checkout desktop-electron branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Resolve and validate release metadata
+        id: meta
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EVENT_NAME -eq 'push') {
+            $tag = $env:REF_NAME
+            $isPrerelease = 'false'
+            $mode = 'release'
+          } else {
+            if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+              $tag = $env:INPUT_TAG.Trim()
+            } else {
+              $pkgVer = (node -p "require('./package.json').version").Trim()
+              $tag = "desktop-v$pkgVer"
+            }
+            $isPrerelease = if ($env:INPUT_PRERELEASE -eq 'true') { 'true' } else { 'false' }
+            $mode = if ([string]::IsNullOrWhiteSpace($env:INPUT_MODE)) { 'release' } else { $env:INPUT_MODE }
+          }
+
+          if ($tag -notmatch '^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid Desktop release tag '$tag'. Expected: desktop-vX.Y.Z"
+          }
+          if ($mode -notin @('release', 'reupload')) {
+            throw "Invalid mode '$mode'"
+          }
+
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "is_prerelease=$isPrerelease"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "mode=$mode"
+
+      - name: Install dependencies, typecheck, test & build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Download & verify official mitmproxy Windows portable binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zipPath = Join-Path $env:RUNNER_TEMP "mitmproxy-$env:MITMPROXY_VERSION-windows-x86_64.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "mitmproxy-extract"
+          $binDir = Join-Path $PWD "tools\mitmproxy\bin"
+
+          if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+
+          Write-Host "Downloading mitmproxy $env:MITMPROXY_VERSION from $env:MITMPROXY_URL"
+          Invoke-WebRequest -Uri $env:MITMPROXY_URL -OutFile $zipPath -UseBasicParsing
+
+          $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $env:MITMPROXY_SHA256) {
+            throw "mitmproxy SHA-256 mismatch! Expected: $env:MITMPROXY_SHA256, Actual: $actualHash"
+          }
+          Write-Host "SHA-256 verified: $actualHash"
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $fullExtractRoot = [System.IO.Path]::GetFullPath($extractDir)
+            foreach ($entry in $zip.Entries) {
+              $destPath = [System.IO.Path]::GetFullPath((Join-Path $fullExtractRoot $entry.FullName))
+              if (-not $destPath.StartsWith($fullExtractRoot + [System.IO.Path]::DirectorySeparatorChar) -and $destPath -ne $fullExtractRoot) {
+                throw "Zip Slip detected: $($entry.FullName)"
+              }
+            }
+          } finally {
+            $zip.Dispose()
+          }
+
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+          foreach ($exeName in @('mitmdump.exe', 'mitmweb.exe')) {
+            $foundFiles = @(Get-ChildItem -Path $extractDir -Filter $exeName -File -Recurse)
+            if ($foundFiles.Count -ne 1) {
+              throw "Expected exactly 1 '$exeName' in mitmproxy archive, found $($foundFiles.Count)"
+            }
+            $found = $foundFiles[0]
+            $destExe = Join-Path $binDir $exeName
+            Copy-Item -Path $found.FullName -Destination $destExe -Force
+            $size = (Get-Item $destExe).Length
+            if ($size -lt 1048576) {
+              throw "Binary '$destExe' is unexpectedly small ($size bytes)"
+            }
+            Write-Host "Prepared $destExe ($size bytes)"
+          }
+
+      - name: Build launcher, Electron package & 7z archive
+        shell: pwsh
+        env:
+          CSUFT_REQUIRE_MITMPROXY: '1'
+        run: npm run pack
+
+      - name: Audit archive and generate SHA256SUMS.txt & release notes
+        shell: pwsh
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archiveName = 'CSUFT-Safe-Checkin-Complete-Package.7z'
+          $archivePath = Join-Path $PWD "release\$archiveName"
+          if (-not (Test-Path $archivePath)) {
+            throw "Expected archive not found: $archivePath"
+          }
+
+          $listing = & 7z l $archivePath
+          if ($LASTEXITCODE -ne 0) {
+            throw "7z listing failed with exit code $LASTEXITCODE"
+          }
+          $listingText = $listing -join "`n"
+          foreach ($mustContain in @(
+            'CSUFT-Safe-Checkin.exe',
+            'Instructions.txt',
+            'openid-capture-addon.py',
+            'mitmdump.exe',
+            'mitmweb.exe'
+          )) {
+            if ($listingText -notmatch [regex]::Escape($mustContain)) {
+              throw "Archive audit failed: missing '$mustContain'"
+            }
+          }
+          foreach ($mustExclude in @('.env', 'captured-openids.jsonl', 'wmpf-debugger')) {
+            if ($listingText -match [regex]::Escape($mustExclude)) {
+              throw "Archive audit failed: unexpected sensitive/residual entry '$mustExclude'"
+            }
+          }
+
+          $hash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $shaPath = Join-Path $PWD 'release\SHA256SUMS.txt'
+          [System.IO.File]::WriteAllText($shaPath, "$hash  $archiveName`n", [System.Text.UTF8Encoding]::new($false))
+          Get-Content $shaPath
+
+          $notes = @"
+          ## CSUFT 平安打卡 Windows Electron 桌面客户端 $env:TAG
+
+          - **分支定位**：``desktop-electron`` 社区衍生 Windows 桌面客户端（不会抢占 ``main`` 主线的 Latest Release 指针）。
+          - **内置抓包环境**：已集成官方 ``mitmproxy $env:MITMPROXY_VERSION``（``mitmdump.exe`` / ``mitmweb.exe``，下载阶段已通过 SHA-256 校验），且已内置仅拦截 ``simp.csuft.edu.cn`` / ``mitm.it`` 与系统代理自动还原修复。
+          - **使用方法**：完整解压 ``CSUFT-Safe-Checkin-Complete-Package.7z`` 后双击根目录 ``CSUFT-Safe-Checkin.exe``（请勿单独移动 exe）。
+          - **校验清单**：请对照 ``SHA256SUMS.txt`` 核对压缩包完整性。
+          "@
+          $notesPath = Join-Path $PWD 'release\release-notes.md'
+          [System.IO.File]::WriteAllText($notesPath, $notes, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Upload Desktop build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-release-dist
+          path: |
+            release/CSUFT-Safe-Checkin-Complete-Package.7z
+            release/SHA256SUMS.txt
+            release/release-notes.md
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish Desktop Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Desktop build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-release-dist
+          path: release-dist
+
+      - name: Publish GitHub Release (never Latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          MODE: ${{ needs.build.outputs.mode }}
+          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+          COMMIT_SHA: ${{ needs.build.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          ASSETS=(
+            "release-dist/CSUFT-Safe-Checkin-Complete-Package.7z"
+            "release-dist/SHA256SUMS.txt"
+          )
+
+          set +e
+          VIEW_ERR="$(gh release view "$TAG" 2>&1 >/dev/null)"
+          VIEW_RC=$?
+          set -e
+          if [ "$VIEW_RC" -eq 0 ]; then
+            echo "Release $TAG already exists; uploading assets with --clobber..."
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          elif printf '%s' "$VIEW_ERR" | grep -qiE 'release not found|not found|HTTP 404'; then
+            if [ "$MODE" = "reupload" ]; then
+              echo "::error::Mode is 'reupload' but release '$TAG' does not exist."
+              exit 1
+            fi
+
+            set +e
+            TAG_ERR="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>&1 >/dev/null)"
+            TAG_RC=$?
+            set -e
+            TARGET_ARGS=()
+            if [ "$TAG_RC" -eq 0 ]; then
+              :
+            elif printf '%s' "$TAG_ERR" | grep -qiE 'Not Found|HTTP 404|404'; then
+              TARGET_ARGS=(--target "$COMMIT_SHA")
+            else
+              echo "::error::gh api tag check failed unexpectedly (rc=$TAG_RC): $TAG_ERR"
+              exit 1
+            fi
+
+            PRERELEASE_ARGS=(--latest=false)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              PRERELEASE_ARGS=(--prerelease --latest=false)
+            fi
+
+            gh release create "$TAG" \
+              "${TARGET_ARGS[@]}" \
+              "${PRERELEASE_ARGS[@]}" \
+              --title "CSUFT 平安打卡 Windows 桌面端 ${TAG}" \
+              --notes-file release-dist/release-notes.md \
+              "${ASSETS[@]}"
+          else
+            echo "::error::gh release view failed unexpectedly (rc=$VIEW_RC): $VIEW_ERR"
+            exit 1
+          fi

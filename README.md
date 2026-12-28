@@ -36,6 +36,11 @@ npm run build       # 构建 main / preload / renderer 产物
 npm run dist
 ```
 
+## 下载与自动发布（CD）
+
+- 推送 `desktop-v*` Tag（如 `desktop-v2.0.0`）或在 `main` 分支运行 `Client Branches CD Dispatch`（`target=desktop-electron`）时，GitHub Actions（`windows-latest`）会自动完成 `typecheck`、`test`、`build`，拉取并 SHA-256 校验官方 `mitmproxy` 便携版后执行 `npm run pack`。
+- 产出 `CSUFT-Safe-Checkin-Complete-Package.7z` 与 `SHA256SUMS.txt` 并发布至 GitHub Releases（显式设置 `--latest=false`，不抢占 `main` 主线的 Latest Release）。
+
 ---
 
 ## 许可与致谢

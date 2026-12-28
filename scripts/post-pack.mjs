@@ -1,4 +1,4 @@
-import { cpSync, rmSync, existsSync, writeFileSync, readdirSync } from 'node:fs'
+import { cpSync, rmSync, existsSync, writeFileSync, readdirSync, statSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join, dirname, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -28,6 +28,58 @@ cpSync(join(rootDir, 'tools'), join(finalDir, 'tools'), { recursive: true })
 const wmpfDir = join(finalDir, 'tools', 'wmpf-debugger')
 if (existsSync(wmpfDir)) {
   rmSync(wmpfDir, { recursive: true, force: true })
+}
+
+// Clean residual runtime/cache files from tools/
+function cleanToolsResiduals(dir, cleaned = []) {
+  if (!existsSync(dir)) return cleaned
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name === '__pycache__') {
+        rmSync(fullPath, { recursive: true, force: true })
+        cleaned.push(fullPath)
+      } else {
+        cleanToolsResiduals(fullPath, cleaned)
+      }
+    } else if (
+      entry.name === 'captured-openids.jsonl' ||
+      entry.name === '.DS_Store' ||
+      entry.name.endsWith('.pyc') ||
+      entry.name.endsWith('.log')
+    ) {
+      rmSync(fullPath, { force: true })
+      cleaned.push(fullPath)
+    }
+  }
+  return cleaned
+}
+const cleanedResiduals = cleanToolsResiduals(join(finalDir, 'tools'))
+console.log(`Cleaned ${cleanedResiduals.length} residual tool entries${cleanedResiduals.length ? `: ${cleanedResiduals.join(', ')}` : '.'}`)
+
+// Verify bundled mitmproxy binaries
+const mitmBinDir = join(finalDir, 'tools', 'mitmproxy', 'bin')
+const requireMitmproxy = process.env.CSUFT_REQUIRE_MITMPROXY === '1'
+for (const exeName of ['mitmdump.exe', 'mitmweb.exe']) {
+  const exePath = join(mitmBinDir, exeName)
+  if (!existsSync(exePath)) {
+    const msg = `Missing mitmproxy binary: ${exePath}`
+    if (requireMitmproxy) {
+      console.error(`Error: ${msg}`)
+      process.exit(1)
+    }
+    console.warn(`Warning: ${msg}`)
+    continue
+  }
+  const size = statSync(exePath).size
+  if (size < 1024 * 1024) {
+    const msg = `mitmproxy binary ${exePath} is unexpectedly small (${size} bytes)`
+    if (requireMitmproxy) {
+      console.error(`Error: ${msg}`)
+      process.exit(1)
+    }
+    console.warn(`Warning: ${msg}`)
+  }
 }
 
 const launcherSrc = join(__dirname, 'launcher.exe')
@@ -64,14 +116,14 @@ writeFileSync(join(finalDir, 'Instructions.txt'), [
   '',
   'OpenId 抓取：',
   '1. 点击开始抓取。',
-  '2. 软件会启动本地抓包代理，并打开证书安装页面。',
+  '2. 软件会启动本地抓包代理（仅监听 127.0.0.1，且已限制仅拦截 simp.csuft.edu.cn 与 mitm.it，不解密其他 HTTPS 流量），并打开证书安装页面。',
   '3. 按页面提示下载并安装 Windows 证书。',
   '4. 打开微信。',
   '5. 进入中南林业科技大学学生工作部小程序。',
   '6. 在小程序内退出登录。',
   '7. 重新登录小程序。',
   '8. 软件捕获 OpenId 后会自动验证并保存。',
-  '9. 抓取完成后，点击停止抓取。',
+  '9. 抓取完成后，点击停止抓取（软件已内置系统代理备份与还原修复，停止抓包或退出后会自动恢复原代理设置）。',
   '',
   '后台常驻说明：',
   '1. 关闭窗口后，程序会保留在系统托盘中。',
