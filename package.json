@@ -10,9 +10,9 @@
     "test": "node scripts/run-tests.mjs",
     "build": "vite build",
     "build:launcher": "cmd /c scripts\\compile-launcher.bat",
-    "pack:electron": "electron-builder --config electron-builder.yml",
+    "pack:electron": "electron-builder --config electron-builder.yml --publish never",
     "pack": "npm run build:launcher && npm run pack:electron && node scripts/post-pack.mjs",
-    "pack:mac": "electron-builder --mac --config electron-builder.yml",
+    "pack:mac": "electron-builder --mac --config electron-builder.yml --publish never",
     "dist": "npm run typecheck && npm test && npm run build && npm run pack",
     "dist:mac": "npm run typecheck && npm test && npm run build && npm run pack:mac"
   },
