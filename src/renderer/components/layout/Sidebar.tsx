@@ -17,8 +17,9 @@ interface SidebarProps {
 
 export default function Sidebar({ currentRoute, collapsed, onNavigate, onToggle }: SidebarProps) {
   const Toggle = collapsed ? PanelLeftOpen : PanelLeftClose
+  const platform = window.electronAPI?.platform
   return (
-    <aside className="app-sidebar" data-collapsed={collapsed} aria-label="主导航">
+    <aside className="app-sidebar" data-collapsed={collapsed} data-platform={platform} aria-label="主导航">
       <div className="wordmark titlebar-drag" aria-hidden={collapsed}>
         <strong>平安打卡</strong>
         <span>CSUFT Safe Checkin</span>

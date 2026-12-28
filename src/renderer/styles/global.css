@@ -78,6 +78,10 @@ input:focus-visible + .toggle-liquid {
   transition: width 280ms var(--ease);
 }
 .app-sidebar[data-collapsed=true] { width:72px; }
+.app-sidebar[data-platform=darwin] .wordmark {
+  height: 126px;
+  padding-top: 44px;
+}
 .wordmark {
   height: 118px;
   padding: 32px 11px;

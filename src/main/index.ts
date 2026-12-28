@@ -1,4 +1,5 @@
-import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain } from 'electron'
+import { app, BrowserWindow, Tray, Menu, ipcMain } from 'electron'
+import fs from 'node:fs'
 import path from 'node:path'
 import { registerCheckInIpc } from './ipc/checkin'
 import { registerOpenIdIpc } from './ipc/openid'
@@ -6,29 +7,20 @@ import { registerSettingsIpc } from './ipc/settings'
 import { startScheduler, stopScheduler } from './services/scheduler'
 import { captureEvents, stopCapture } from './services/openid-capture'
 import { getSettings } from './services/persistence'
-import { getIconPath } from './services/app-icon'
+import { getIconPath, getTrayIcon } from './services/app-icon'
 import { IPC, CaptureProgressEvent } from '../shared/ipc-channels'
 
 const gotTheLock = app.requestSingleInstanceLock()
 
-if (!gotTheLock) {
-  app.quit()
-}
-
-app.on('second-instance', () => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
-  } else {
-    createWindow()
-  }
-})
-
 let isQuitting = false
+let quitCleanupDone = false
 let captureEventsRegistered = false
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
+
+if (!gotTheLock) {
+  app.quit()
+}
 
 function getDistPath(...segments: string[]): string {
   if (app.isPackaged) {
@@ -38,19 +30,36 @@ function getDistPath(...segments: string[]): string {
 }
 
 function getPreloadPath(): string {
-  return path.join(app.getAppPath(), 'dist', 'preload', 'index.cjs')
+  const candidates = [
+    getDistPath('preload', 'index.cjs'),
+    path.join(app.getAppPath(), 'dist', 'preload', 'index.cjs'),
+  ]
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate
+    }
+  }
+  return candidates[0]
 }
 
 function createWindow(): void {
+  const isMac = process.platform === 'darwin'
   mainWindow = new BrowserWindow({
     width: 1100,
     height: 750,
     minWidth: 900,
     minHeight: 620,
-    frame: false,
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 14, y: 12 },
+        }
+      : {
+          frame: false,
+          titleBarStyle: 'hidden' as const,
+        }),
     transparent: false,
     backgroundColor: '#08080f',
-    titleBarStyle: 'hidden',
     icon: getIconPath(),
     webPreferences: {
       preload: getPreloadPath(),
@@ -78,7 +87,7 @@ function createWindow(): void {
 }
 
 function createTray(): void {
-  const icon = nativeImage.createFromPath(getIconPath())
+  const icon = getTrayIcon()
   tray = new Tray(icon)
   const contextMenu = Menu.buildFromTemplate([
     {
@@ -166,55 +175,116 @@ function setupWindowControls(): void {
   })
 }
 
-app.whenReady().then(() => {
-  app.setAppUserModelId('com.safe-dorm.app')
+function setupMacApplicationMenu(): void {
+  if (process.platform !== 'darwin') return
+  const template: Electron.MenuItemConstructorOptions[] = [
+    {
+      label: app.name,
+      submenu: [
+        { role: 'about', label: '关于 平安打卡' },
+        { type: 'separator' },
+        { role: 'hide', label: '隐藏窗口' },
+        { role: 'hideOthers', label: '隐藏其他' },
+        { role: 'unhide', label: '全部显示' },
+        { type: 'separator' },
+        { role: 'quit', label: '退出' },
+      ],
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { role: 'undo', label: '撤销' },
+        { role: 'redo', label: '重做' },
+        { type: 'separator' },
+        { role: 'cut', label: '剪切' },
+        { role: 'copy', label: '复制' },
+        { role: 'paste', label: '粘贴' },
+        { role: 'selectAll', label: '全选' },
+      ],
+    },
+    {
+      label: '窗口',
+      submenu: [
+        { role: 'minimize', label: '最小化' },
+        { role: 'close', label: '关闭窗口' },
+      ],
+    },
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
 
-  // Sync auto-launch state with system
-  const settings = getSettings()
-  const systemLoginSettings = app.getLoginItemSettings()
-  if (settings.autoLaunch !== systemLoginSettings.openAtLogin) {
-    app.setLoginItemSettings({ openAtLogin: settings.autoLaunch })
-  }
-
-  createWindow()
-  createTray()
-  registerIpc()
-  registerCaptureEvents()
-  setupWindowControls()
-  startScheduler()
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow()
+if (gotTheLock) {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
     } else {
-      mainWindow?.show()
+      createWindow()
     }
   })
-})
 
-// Listen for maximize/unmaximize to notify renderer
-app.on('browser-window-created', (_, window) => {
-  window.on('maximize', () => {
-    mainWindow?.webContents.send('window:maximize-change', true)
+  app.whenReady().then(() => {
+    if (process.platform === 'win32') {
+      app.setAppUserModelId('com.safe-dorm.app')
+    }
+    setupMacApplicationMenu()
+
+    // Sync auto-launch state with system
+    const settings = getSettings()
+    const systemLoginSettings = app.getLoginItemSettings()
+    if (settings.autoLaunch !== systemLoginSettings.openAtLogin) {
+      app.setLoginItemSettings({ openAtLogin: settings.autoLaunch })
+    }
+
+    createWindow()
+    createTray()
+    registerIpc()
+    registerCaptureEvents()
+    setupWindowControls()
+    startScheduler()
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow()
+      } else {
+        mainWindow?.show()
+      }
+    })
   })
-  window.on('unmaximize', () => {
-    mainWindow?.webContents.send('window:maximize-change', false)
+
+  // Listen for maximize/unmaximize to notify renderer
+  app.on('browser-window-created', (_, window) => {
+    window.on('maximize', () => {
+      mainWindow?.webContents.send('window:maximize-change', true)
+    })
+    window.on('unmaximize', () => {
+      mainWindow?.webContents.send('window:maximize-change', false)
+    })
   })
-})
 
-app.on('window-all-closed', () => {
-  const settings = getSettings()
-  if (settings.minimizeToTray && tray && !isQuitting) {
-    return
-  }
+  app.on('window-all-closed', () => {
+    const settings = getSettings()
+    if (settings.minimizeToTray && tray && !isQuitting) {
+      return
+    }
 
-  if (process.platform !== 'darwin') {
-    app.quit()
-  }
-})
+    if (process.platform !== 'darwin') {
+      app.quit()
+    }
+  })
 
-app.on('before-quit', () => {
-  isQuitting = true
-  stopScheduler()
-  stopCapture()
-})
+  app.on('before-quit', (event) => {
+    isQuitting = true
+    if (quitCleanupDone) return
+    event.preventDefault()
+    stopScheduler()
+    Promise.race([
+      stopCapture().catch(() => { /* best effort on shutdown */ }),
+      new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+    ]).finally(() => {
+      quitCleanupDone = true
+      app.quit()
+    })
+  })
+}

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. desktop-v2.0.0; defaults to desktop-v<package.json version>)'
+        description: 'Release tag (e.g. desktop-v2.1.0; defaults to desktop-v<package.json version>)'
         required: false
         type: string
         default: ''
@@ -34,13 +34,15 @@ concurrency:
 
 env:
   MITMPROXY_VERSION: '12.3.2'
-  MITMPROXY_URL: 'https://downloads.mitmproxy.org/12.3.2/mitmproxy-12.3.2-windows-x86_64.zip'
-  MITMPROXY_SHA256: '7c0df697f90f2205b506ce35615cab37573ea689ae2d6bcafd332e8754cd228f'
+  MITMPROXY_WIN_URL: 'https://downloads.mitmproxy.org/12.3.2/mitmproxy-12.3.2-windows-x86_64.zip'
+  MITMPROXY_WIN_SHA256: '7c0df697f90f2205b506ce35615cab37573ea689ae2d6bcafd332e8754cd228f'
+  MITMPROXY_MAC_URL: 'https://downloads.mitmproxy.org/12.3.2/mitmproxy-12.3.2-macos-arm64.tar.gz'
+  MITMPROXY_MAC_SHA256: '4ed01ce49be12ba56c0f07f209fd720bfaeab97309e8567709b02078b2971bd8'
 
 jobs:
-  build:
-    name: Build & Package Windows Electron App
-    runs-on: windows-latest
+  meta:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
@@ -52,15 +54,8 @@ jobs:
       - name: Checkout desktop-electron branch
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
       - name: Resolve and validate release metadata
         id: meta
-        shell: pwsh
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
@@ -68,32 +63,55 @@ jobs:
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_MODE: ${{ inputs.mode }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:EVENT_NAME -eq 'push') {
-            $tag = $env:REF_NAME
-            $isPrerelease = 'false'
-            $mode = 'release'
-          } else {
-            if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
-              $tag = $env:INPUT_TAG.Trim()
-            } else {
-              $pkgVer = (node -p "require('./package.json').version").Trim()
-              $tag = "desktop-v$pkgVer"
-            }
-            $isPrerelease = if ($env:INPUT_PRERELEASE -eq 'true') { 'true' } else { 'false' }
-            $mode = if ([string]::IsNullOrWhiteSpace($env:INPUT_MODE)) { 'release' } else { $env:INPUT_MODE }
-          }
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$REF_NAME"
+            is_prerelease="false"
+            mode="release"
+          else
+            if [ -n "${INPUT_TAG// }" ]; then
+              tag="$(printf '%s' "$INPUT_TAG" | xargs)"
+            else
+              pkg_ver="$(node -p "require('./package.json').version" | xargs)"
+              tag="desktop-v${pkg_ver}"
+            fi
+            is_prerelease="false"
+            if [ "$INPUT_PRERELEASE" = "true" ]; then
+              is_prerelease="true"
+            fi
+            mode="${INPUT_MODE:-release}"
+          fi
 
-          if ($tag -notmatch '^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
-            throw "Invalid Desktop release tag '$tag'. Expected: desktop-vX.Y.Z"
-          }
-          if ($mode -notin @('release', 'reupload')) {
-            throw "Invalid mode '$mode'"
-          }
+          if ! [[ "$tag" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid Desktop release tag '$tag'. Expected: desktop-vX.Y.Z"
+            exit 1
+          fi
+          if [ "$mode" != "release" ] && [ "$mode" != "reupload" ]; then
+            echo "::error::Invalid mode '$mode'"
+            exit 1
+          fi
 
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "is_prerelease=$isPrerelease"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "mode=$mode"
+          {
+            echo "tag=$tag"
+            echo "is_prerelease=$is_prerelease"
+            echo "mode=$mode"
+          } >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Build & Package Windows (x64)
+    needs: meta
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout desktop-electron branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
 
       - name: Install dependencies, typecheck, test & build
         shell: pwsh
@@ -117,12 +135,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
           New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 
-          Write-Host "Downloading mitmproxy $env:MITMPROXY_VERSION from $env:MITMPROXY_URL"
-          Invoke-WebRequest -Uri $env:MITMPROXY_URL -OutFile $zipPath -UseBasicParsing
+          Write-Host "Downloading mitmproxy $env:MITMPROXY_VERSION from $env:MITMPROXY_WIN_URL"
+          Invoke-WebRequest -Uri $env:MITMPROXY_WIN_URL -OutFile $zipPath -UseBasicParsing
 
           $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -ne $env:MITMPROXY_SHA256) {
-            throw "mitmproxy SHA-256 mismatch! Expected: $env:MITMPROXY_SHA256, Actual: $actualHash"
+          if ($actualHash -ne $env:MITMPROXY_WIN_SHA256) {
+            throw "mitmproxy SHA-256 mismatch! Expected: $env:MITMPROXY_WIN_SHA256, Actual: $actualHash"
           }
           Write-Host "SHA-256 verified: $actualHash"
 
@@ -163,10 +181,8 @@ jobs:
           CSUFT_REQUIRE_MITMPROXY: '1'
         run: npm run pack
 
-      - name: Audit archive and generate SHA256SUMS.txt & release notes
+      - name: Audit Windows archive
         shell: pwsh
-        env:
-          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
           $archiveName = 'CSUFT-Safe-Checkin-Complete-Package.7z'
@@ -192,69 +208,206 @@ jobs:
             }
           }
           foreach ($mustExcludePattern in @(
-            '(?m)(?:^|[\\/])\.env\r?$',
-            '(?m)(?:^|[\\/])captured-openids\.jsonl\r?$',
-            '(?m)(?:^|[\\/])wmpf-debugger(?:[\\/]|\r?$)'
+            '(?m)(?:^|\s|[\\/])\.env\r?$',
+            '(?m)(?:^|\s|[\\/])captured-openids\.jsonl\r?$',
+            '(?m)(?:^|\s|[\\/])wmpf-debugger(?:[\\/]|\r?$)'
           )) {
             if ($listingText -match $mustExcludePattern) {
               throw "Archive audit failed: unexpected sensitive/residual entry matched '$mustExcludePattern'"
             }
           }
 
-          $hash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $shaPath = Join-Path $PWD 'release\SHA256SUMS.txt'
-          [System.IO.File]::WriteAllText($shaPath, "$hash  $archiveName`n", [System.Text.UTF8Encoding]::new($false))
-          Get-Content $shaPath
-
-          $notes = @"
-          ## CSUFT 平安打卡 Windows Electron 桌面客户端 $env:TAG
-
-          - **分支定位**：``desktop-electron`` 社区衍生 Windows 桌面客户端（不会抢占 ``main`` 主线的 Latest Release 指针）。
-          - **内置抓包环境**：已集成官方 ``mitmproxy $env:MITMPROXY_VERSION``（``mitmdump.exe`` / ``mitmweb.exe``，下载阶段已通过 SHA-256 校验），且已内置仅拦截 ``simp.csuft.edu.cn`` / ``mitm.it`` 与系统代理自动还原修复。
-          - **使用方法**：完整解压 ``CSUFT-Safe-Checkin-Complete-Package.7z`` 后双击根目录 ``CSUFT-Safe-Checkin.exe``（请勿单独移动 exe）。
-          - **校验清单**：请对照 ``SHA256SUMS.txt`` 核对压缩包完整性。
-          "@
-          $notesPath = Join-Path $PWD 'release\release-notes.md'
-          [System.IO.File]::WriteAllText($notesPath, $notes, [System.Text.UTF8Encoding]::new($false))
-
-      - name: Upload Desktop build artifacts
+      - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-release-dist
+          name: desktop-windows-dist
+          path: release/CSUFT-Safe-Checkin-Complete-Package.7z
+          retention-days: 1
+          if-no-files-found: error
+
+  build-macos:
+    name: Build & Package macOS (arm64)
+    needs: meta
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout desktop-electron branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies, typecheck, test & build
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Download, verify & safely extract mitmproxy.app (arm64)
+        run: |
+          set -euo pipefail
+          TAR_PATH="${RUNNER_TEMP}/mitmproxy-${MITMPROXY_VERSION}-macos-arm64.tar.gz"
+          EXTRACT_DIR="${RUNNER_TEMP}/mitmproxy-mac-extract"
+          DEST_APP="tools/mitmproxy/mitmproxy.app"
+
+          rm -rf "$EXTRACT_DIR" "$DEST_APP"
+          mkdir -p "$EXTRACT_DIR" "tools/mitmproxy"
+
+          echo "Downloading mitmproxy ${MITMPROXY_VERSION} from ${MITMPROXY_MAC_URL}"
+          curl -fsSL -o "$TAR_PATH" "$MITMPROXY_MAC_URL"
+
+          ACTUAL_SHA256="$(shasum -a 256 "$TAR_PATH" | awk '{print $1}')"
+          if [ "$ACTUAL_SHA256" != "$MITMPROXY_MAC_SHA256" ]; then
+            echo "::error::mitmproxy SHA-256 mismatch! Expected: ${MITMPROXY_MAC_SHA256}, Actual: ${ACTUAL_SHA256}"
+            exit 1
+          fi
+          echo "SHA-256 verified: ${ACTUAL_SHA256}"
+
+          # Audit tarball entries against path traversal and unsafe links before extracting
+          python3 - "$TAR_PATH" "$EXTRACT_DIR" <<'PY'
+          import os
+          import sys
+          import tarfile
+
+          tar_path, extract_root = sys.argv[1], os.path.realpath(sys.argv[2])
+          with tarfile.open(tar_path, 'r:gz') as tf:
+              for m in tf.getmembers():
+                  if m.name.startswith('/') or '..' in m.name.split('/'):
+                      raise SystemExit(f'Unsafe tar member path: {m.name}')
+                  dest = os.path.realpath(os.path.join(extract_root, m.name))
+                  if dest != extract_root and not dest.startswith(extract_root + os.sep):
+                      raise SystemExit(f'Path traversal detected: {m.name}')
+                  if m.issym() or m.islnk():
+                      link_target = os.path.realpath(os.path.join(os.path.dirname(dest), m.linkname))
+                      if link_target != extract_root and not link_target.startswith(extract_root + os.sep):
+                          raise SystemExit(f'Unsafe link target in tar: {m.name} -> {m.linkname}')
+          PY
+
+          tar -xzf "$TAR_PATH" -C "$EXTRACT_DIR"
+          if [ ! -d "${EXTRACT_DIR}/mitmproxy.app" ]; then
+            echo "::error::mitmproxy.app directory not found after extraction"
+            exit 1
+          fi
+          mv "${EXTRACT_DIR}/mitmproxy.app" "$DEST_APP"
+
+          for bin_name in mitmdump mitmweb; do
+            bin_path="${DEST_APP}/Contents/MacOS/${bin_name}"
+            if [ ! -f "$bin_path" ] || [ ! -x "$bin_path" ]; then
+              echo "::error::Missing or non-executable ${bin_path}"
+              exit 1
+            fi
+            echo "Verified executable: ${bin_path}"
+          done
+
+      - name: Package macOS dmg & zip (arm64)
+        run: npm run pack:mac
+
+      - name: Audit macOS artifacts
+        run: |
+          set -euo pipefail
+          DMG_PATH="$(find release -maxdepth 1 -name 'CSUFT-Safe-Checkin-*-mac-arm64.dmg' | head -n 1)"
+          ZIP_PATH="$(find release -maxdepth 1 -name 'CSUFT-Safe-Checkin-*-mac-arm64.zip' | head -n 1)"
+
+          if [ -z "$DMG_PATH" ] || [ ! -s "$DMG_PATH" ]; then
+            echo "::error::Expected macOS .dmg artifact not found or empty"
+            exit 1
+          fi
+          if [ -z "$ZIP_PATH" ] || [ ! -s "$ZIP_PATH" ]; then
+            echo "::error::Expected macOS .zip artifact not found or empty"
+            exit 1
+          fi
+
+          MITMDUMP_BIN="release/mac-arm64/CSUFT-Safe-Checkin.app/Contents/Resources/tools/mitmproxy/mitmproxy.app/Contents/MacOS/mitmdump"
+          if [ ! -x "$MITMDUMP_BIN" ]; then
+            echo "::error::Bundled mitmdump not executable: $MITMDUMP_BIN"
+            exit 1
+          fi
+          "$MITMDUMP_BIN" --version
+
+          ZIP_LIST="$(unzip -Z1 "$ZIP_PATH")"
+          for must_have in \
+            'CSUFT-Safe-Checkin.app/Contents/Resources/tools/mitm/openid-capture-addon.py' \
+            'CSUFT-Safe-Checkin.app/Contents/Resources/tools/mitmproxy/mitmproxy.app/Contents/MacOS/mitmdump' \
+            'CSUFT-Safe-Checkin.app/Contents/Resources/tools/mitmproxy/mitmproxy.app/Contents/MacOS/mitmweb'; do
+            if ! printf '%s\n' "$ZIP_LIST" | grep -Fxq "$must_have"; then
+              echo "::error::macOS archive audit failed: missing '$must_have'"
+              exit 1
+            fi
+          done
+
+          if printf '%s\n' "$ZIP_LIST" | grep -Eq '(^|/)\.env$|(^|/)captured-openids\.jsonl$|(^|/)wmpf-debugger(/|$)|(^|/)__pycache__(/|$)|(^|/)\.DS_Store$'; then
+            echo "::error::macOS archive audit failed: unexpected sensitive/residual entry"
+            exit 1
+          fi
+
+          echo "Verified macOS artifacts: $DMG_PATH, $ZIP_PATH"
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-dist
           path: |
-            release/CSUFT-Safe-Checkin-Complete-Package.7z
-            release/SHA256SUMS.txt
-            release/release-notes.md
+            release/CSUFT-Safe-Checkin-*-mac-arm64.dmg
+            release/CSUFT-Safe-Checkin-*-mac-arm64.zip
           retention-days: 1
           if-no-files-found: error
 
   publish:
     name: Publish Desktop Release
-    needs: build
+    needs: [meta, build-windows, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download Desktop build artifacts
+      - name: Download Windows & macOS build artifacts
         uses: actions/download-artifact@v4
         with:
-          name: desktop-release-dist
           path: release-dist
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt & verify
+        working-directory: release-dist
+        run: |
+          set -euo pipefail
+          rm -f SHA256SUMS.txt release-notes.md
+          sha256sum CSUFT-Safe-Checkin-Complete-Package.7z CSUFT-Safe-Checkin-*-mac-arm64.dmg CSUFT-Safe-Checkin-*-mac-arm64.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Generate Release Notes
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          cat > release-dist/release-notes.md <<EOF
+          ## CSUFT 平安打卡 Electron 桌面客户端 ${TAG}（Windows x64 + macOS Apple Silicon）
+
+          - **分支定位**：\`desktop-electron\` 社区衍生双平台桌面客户端（显式 \`--latest=false\`，不会抢占 \`main\` 主线的 Latest Release 指针）。
+          - **内置抓包环境**：已集成官方 \`mitmproxy ${MITMPROXY_VERSION}\`（下载阶段均已通过 SHA-256 校验），内置仅拦截 \`simp.csuft.edu.cn\` / \`mitm.it\` 与系统代理自动还原修复。
+          - **Windows x64**：完整解压 \`CSUFT-Safe-Checkin-Complete-Package.7z\` 后双击根目录 \`CSUFT-Safe-Checkin.exe\`（请勿单独移动 exe）。
+          - **macOS Apple Silicon (arm64)**：下载 \`.dmg\` 拖入「应用程序」或解压 \`.zip\` 运行（Intel Mac 请使用 \`main\` 分支 Web 控制台）。
+          - **macOS 首次打开 Gatekeeper 提示处理**：由于使用 ad-hoc 本地签名，首次打开若提示「已损坏」或「无法验证开发者」，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行：
+            \`\`\`bash
+            xattr -cr /Applications/CSUFT-Safe-Checkin.app
+            \`\`\`
+          - **校验清单**：请对照 \`SHA256SUMS.txt\` 核对所有产物完整性。
+          EOF
 
       - name: Publish GitHub Release (never Latest)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.build.outputs.tag }}
-          MODE: ${{ needs.build.outputs.mode }}
-          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
-          COMMIT_SHA: ${{ needs.build.outputs.commit_sha }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          MODE: ${{ needs.meta.outputs.mode }}
+          IS_PRERELEASE: ${{ needs.meta.outputs.is_prerelease }}
+          COMMIT_SHA: ${{ needs.meta.outputs.commit_sha }}
         run: |
           set -euo pipefail
-          ASSETS=(
-            "release-dist/CSUFT-Safe-Checkin-Complete-Package.7z"
-            "release-dist/SHA256SUMS.txt"
-          )
+          mapfile -t ASSETS < <(find release-dist -maxdepth 1 -type f ! -name 'release-notes.md' | sort)
 
           set +e
           VIEW_ERR="$(gh release view "$TAG" 2>&1 >/dev/null)"
@@ -291,7 +444,7 @@ jobs:
             gh release create "$TAG" \
               "${TARGET_ARGS[@]}" \
               "${PRERELEASE_ARGS[@]}" \
-              --title "CSUFT 平安打卡 Windows 桌面端 ${TAG}" \
+              --title "CSUFT 平安打卡桌面端 ${TAG}" \
               --notes-file release-dist/release-notes.md \
               "${ASSETS[@]}"
           else

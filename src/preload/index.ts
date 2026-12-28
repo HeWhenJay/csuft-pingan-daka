@@ -56,6 +56,7 @@ const electronAPI = {
   },
 
   // Window controls
+  platform: process.platform,
   window: {
     minimize: () => ipcRenderer.invoke('window:minimize'),
     maximize: () => ipcRenderer.invoke('window:maximize'),

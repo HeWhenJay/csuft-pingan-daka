@@ -5,7 +5,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { app, shell } from 'electron'
 import type { CaptureProgressEvent } from '../../shared/ipc-channels'
-import { readCurrentProxy, enableLocalProxy, restoreProxy, type ProxySnapshot } from './windows-proxy'
+import { readCurrentProxy, enableLocalProxy, restoreProxy, type SystemProxySnapshot } from './system-proxy'
 
 const PROXY_PORT = 8888
 const WEB_UI_PORT = 8889
@@ -21,7 +21,7 @@ let isCapturing = false
 let processedIds = new Set<string>()
 let candidates: MitmCandidate[] = []
 let spawnedByUs = false
-let originalProxySnapshot: ProxySnapshot | null = null
+let originalProxySnapshot: SystemProxySnapshot | null = null
 let certificatePageOpened = false
 
 interface MitmCandidate {
@@ -80,27 +80,62 @@ function getCandidateToolDirs(): string[] {
   ])
 }
 
+function isExecutableFile(filePath: string): boolean {
+  if (!filePath || !fs.existsSync(filePath)) return false
+  try {
+    const stat = fs.statSync(filePath)
+    if (!stat.isFile()) return false
+    if (process.platform !== 'win32') {
+      fs.accessSync(filePath, fs.constants.X_OK)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+function getMitmToolCandidates(toolsDir: string): Array<{ mitmdumpPath: string; mitmwebPath: string }> {
+  if (process.platform === 'win32') {
+    return [{
+      mitmdumpPath: path.join(toolsDir, 'mitmproxy', 'bin', 'mitmdump.exe'),
+      mitmwebPath: path.join(toolsDir, 'mitmproxy', 'bin', 'mitmweb.exe'),
+    }]
+  }
+
+  return [
+    {
+      mitmdumpPath: path.join(toolsDir, 'mitmproxy', 'mitmproxy.app', 'Contents', 'MacOS', 'mitmdump'),
+      mitmwebPath: path.join(toolsDir, 'mitmproxy', 'mitmproxy.app', 'Contents', 'MacOS', 'mitmweb'),
+    },
+    {
+      mitmdumpPath: path.join(toolsDir, 'mitmproxy', 'bin', 'mitmdump'),
+      mitmwebPath: path.join(toolsDir, 'mitmproxy', 'bin', 'mitmweb'),
+    },
+  ]
+}
+
 function resolveToolPaths(): ResolvedToolPaths {
   if (_resolvedPaths) return _resolvedPaths
 
   const searched: string[] = []
 
   for (const toolsDir of getCandidateToolDirs()) {
-    const mitmdumpPath = path.join(toolsDir, 'mitmproxy', 'bin', 'mitmdump.exe')
-    const mitmwebPath = path.join(toolsDir, 'mitmproxy', 'bin', 'mitmweb.exe')
     const addonPath = path.join(toolsDir, 'mitm', 'openid-capture-addon.py')
+    const hasAddon = fs.existsSync(addonPath)
 
-    searched.push(mitmdumpPath)
+    for (const candidate of getMitmToolCandidates(toolsDir)) {
+      searched.push(candidate.mitmdumpPath)
 
-    if (fs.existsSync(mitmdumpPath) && fs.existsSync(addonPath)) {
-      _resolvedPaths = {
-        toolsDir,
-        mitmdumpPath,
-        mitmwebPath: fs.existsSync(mitmwebPath) ? mitmwebPath : '',
-        addonPath,
-        searched,
+      if (hasAddon && isExecutableFile(candidate.mitmdumpPath)) {
+        _resolvedPaths = {
+          toolsDir,
+          mitmdumpPath: candidate.mitmdumpPath,
+          mitmwebPath: isExecutableFile(candidate.mitmwebPath) ? candidate.mitmwebPath : '',
+          addonPath,
+          searched,
+        }
+        return _resolvedPaths
       }
-      return _resolvedPaths
     }
   }
 
@@ -142,6 +177,17 @@ export function getCaptureStatus(): boolean {
 
 export function getCandidates(): MitmCandidate[] {
   return candidates
+}
+
+function getCertPlatformLabel(): string {
+  return process.platform === 'darwin' ? 'macOS (Apple)' : 'Windows'
+}
+
+function getMissingToolHint(): string {
+  if (process.platform === 'darwin') {
+    return '请确认应用包内 tools/mitmproxy/mitmproxy.app 与 tools/mitm/openid-capture-addon.py 完整且具有可执行权限，或重新安装官方 .dmg 包。'
+  }
+  return '请把 CSUFT-Safe-Checkin.exe 与 tools 文件夹放在同一目录，或重新解压 CSUFT-Safe-Checkin-Complete-Package.7z。'
 }
 
 function emit(event: CaptureProgressEvent): void {
@@ -234,14 +280,18 @@ async function startJsonlWatchers(): Promise<number> {
   ensureJsonlFile(primaryPath)
 
   const fallbackPath = getFallbackJsonlPath()
-  try { ensureJsonlFile(fallbackPath) } catch { /* fallback dir may not be writable */ }
+  if (fallbackPath) {
+    try { ensureJsonlFile(fallbackPath) } catch { /* fallback dir may not be writable */ }
+  }
 
   processedIds.clear()
 
   const fromPrimary = readCandidatesFromFile(primaryPath)
   fromPrimary.forEach(c => processedIds.add(c.candidateOpenId))
-  const fromFallback = readCandidatesFromFile(fallbackPath)
-  fromFallback.forEach(c => processedIds.add(c.candidateOpenId))
+  if (fallbackPath) {
+    const fromFallback = readCandidatesFromFile(fallbackPath)
+    fromFallback.forEach(c => processedIds.add(c.candidateOpenId))
+  }
 
   const watchFile = (watchDir: string, filePath: string) => {
     if (!fs.existsSync(watchDir)) return null
@@ -272,15 +322,15 @@ async function startJsonlWatchers(): Promise<number> {
   const w1 = watchFile(path.dirname(primaryPath), primaryPath)
   if (w1) jsonlWatchers.push(w1)
 
-  const fallbackDir = path.dirname(fallbackPath)
-  if (fallbackDir !== path.dirname(primaryPath)) {
+  const fallbackDir = fallbackPath ? path.dirname(fallbackPath) : ''
+  if (fallbackPath && fallbackDir !== path.dirname(primaryPath)) {
     const w2 = watchFile(fallbackDir, fallbackPath)
     if (w2) jsonlWatchers.push(w2)
   }
 
   emit({
     type: 'log',
-    message: `正在监听: ${primaryPath}` + (fallbackDir !== path.dirname(primaryPath) ? `, ${fallbackPath}` : ''),
+    message: `正在监听: ${primaryPath}` + (fallbackPath && fallbackDir !== path.dirname(primaryPath) ? `, ${fallbackPath}` : ''),
   })
 
   const elapsed = Math.round(now() - t0)
@@ -450,7 +500,7 @@ export async function startCapture(): Promise<void> {
       lines.push(`  ${process.env.PORTABLE_EXECUTABLE_DIR}`)
       lines.push('')
     }
-    lines.push('请把 CSUFT-Safe-Checkin.exe 与 tools 文件夹放在同一目录，或重新解压 CSUFT-Safe-Checkin-Complete-Package.7z。')
+    lines.push(getMissingToolHint())
 
     emit({ type: 'error', message: lines.join('\n') })
     isCapturing = false
@@ -487,7 +537,7 @@ export async function startCapture(): Promise<void> {
         `代理已就绪 (127.0.0.1:${PROXY_PORT}) — 检测到已有代理运行`,
         '正在自动设置系统代理并打开证书安装页面。',
         '',
-        '请在浏览器页面选择 Windows，下载并安装证书。',
+        `请在浏览器页面选择 ${getCertPlatformLabel()}，下载并安装证书。`,
       ].join('\n'),
     })
 
@@ -515,11 +565,11 @@ export async function startCapture(): Promise<void> {
     // Wait for proxy port
     const waitTime = await waitForPort(PROXY_PORT, 10000)
     if (waitTime < 0) {
+      doStopCapture()
       emit({
         type: 'error',
         message: '抓包代理启动超时，可能被杀毒软件拦截或端口被占用。',
       })
-      isCapturing = false
       return
     }
 
@@ -532,7 +582,7 @@ export async function startCapture(): Promise<void> {
         `代理已就绪 (127.0.0.1:${PROXY_PORT})`,
         '正在自动设置系统代理并打开证书安装页面。',
         '',
-        '请在浏览器页面选择 Windows，下载并安装证书。',
+        `请在浏览器页面选择 ${getCertPlatformLabel()}，下载并安装证书。`,
       ].join('\n'),
     })
 
@@ -558,11 +608,11 @@ export async function startCapture(): Promise<void> {
 
     const waitTime = await waitForPort(PROXY_PORT, 10000)
     if (waitTime < 0) {
+      doStopCapture()
       emit({
         type: 'error',
         message: '抓包代理启动超时，可能被杀毒软件拦截或端口被占用。',
       })
-      isCapturing = false
       return
     }
 
@@ -573,7 +623,7 @@ export async function startCapture(): Promise<void> {
         `代理已就绪 (127.0.0.1:${PROXY_PORT}) | Web UI: http://127.0.0.1:${WEB_UI_PORT}`,
         '正在自动设置系统代理并打开证书安装页面。',
         '',
-        '请在浏览器页面选择 Windows，下载并安装证书。',
+        `请在浏览器页面选择 ${getCertPlatformLabel()}，下载并安装证书。`,
       ].join('\n'),
     })
 
@@ -595,7 +645,7 @@ export async function startPanel(): Promise<void> {
     ]
     searched.forEach((p: string, i: number) => { lines.push(`  ${i + 1}. ${p}`) })
     lines.push('')
-    lines.push('请把 CSUFT-Safe-Checkin.exe 与 tools 文件夹放在同一目录，或重新解压 CSUFT-Safe-Checkin-Complete-Package.7z。')
+    lines.push(getMissingToolHint())
 
     emit({ type: 'error', message: lines.join('\n') })
     return
@@ -648,8 +698,8 @@ export async function startPanel(): Promise<void> {
 
   const waitTime = await waitForPort(PROXY_PORT, 10000)
   if (waitTime < 0) {
+    doStopCapture()
     emit({ type: 'error', message: 'mitmweb 启动超时。' })
-    isCapturing = false
     return
   }
 
@@ -667,7 +717,7 @@ export async function startPanel(): Promise<void> {
       `代理: 127.0.0.1:${PROXY_PORT} | Web UI: http://127.0.0.1:${WEB_UI_PORT}`,
       '',
       '正在自动设置系统代理并打开证书安装页面。',
-      '请在浏览器页面选择 Windows，下载并安装证书。',
+      `请在浏览器页面选择 ${getCertPlatformLabel()}，下载并安装证书。`,
     ].join('\n'),
   })
 
@@ -687,14 +737,23 @@ async function autoSetupProxy(): Promise<void> {
     await enableLocalProxy(PROXY_PORT)
     emit({ type: 'log', message: '已自动设置系统代理 → 127.0.0.1:8888' })
   } catch {
+    const manualSteps = process.platform === 'darwin'
+      ? [
+          '请手动打开系统设置 → 网络 → 当前网络 → 详细信息 → 代理：',
+          '开启「网页代理 (HTTP)」与「安全网页代理 (HTTPS)」',
+          '服务器：127.0.0.1  端口：8888',
+        ]
+      : [
+          '请手动打开 Windows 设置：',
+          '网络和 Internet → 代理 → 手动代理设置',
+          '地址：127.0.0.1  端口：8888',
+        ]
     emit({
       type: 'log',
       message: [
         '自动设置系统代理失败。',
         '',
-        '请手动打开 Windows 设置：',
-        '网络和 Internet → 代理 → 手动代理设置',
-        '地址：127.0.0.1  端口：8888',
+        ...manualSteps,
         '',
         '然后点击下方"打开证书安装页面"按钮。',
       ].join('\n'),
@@ -715,7 +774,7 @@ async function autoSetupProxy(): Promise<void> {
     type: 'waiting_for_wechat',
     message: [
       '系统代理已设置，证书页面已打开。',
-      '请在浏览器中选择 Windows，下载并安装证书。',
+      `请在浏览器中选择 ${getCertPlatformLabel()}，下载并安装证书。`,
       '安装完成后打开微信，进入学生工作部小程序。',
     ].join('\n'),
   })
@@ -753,19 +812,12 @@ export async function stopCapture(): Promise<void> {
     } catch {
       emit({
         type: 'error',
-        message: '系统代理恢复失败，请手动关闭 Windows 设置里的代理。',
+        message: process.platform === 'darwin'
+          ? '系统代理恢复失败，请手动关闭系统设置里的网络代理。'
+          : '系统代理恢复失败，请手动关闭 Windows 设置里的代理。',
       })
     }
     originalProxySnapshot = null
   }
   certificatePageOpened = false
 }
-
-// Ensure proxy is restored on app quit
-app.on('before-quit', () => {
-  if (originalProxySnapshot !== null) {
-    const snap = originalProxySnapshot
-    originalProxySnapshot = null
-    restoreProxy(snap).catch(() => { /* best effort on shutdown */ })
-  }
-})

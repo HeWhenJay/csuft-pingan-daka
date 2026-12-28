@@ -1,6 +1,6 @@
 {
   "name": "safe-dorm-app",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "CSUFT Safe Checkin desktop app - for learning and research only",
   "main": "dist/main/index.js",
   "type": "module",
@@ -12,7 +12,9 @@
     "build:launcher": "cmd /c scripts\\compile-launcher.bat",
     "pack:electron": "electron-builder --config electron-builder.yml",
     "pack": "npm run build:launcher && npm run pack:electron && node scripts/post-pack.mjs",
-    "dist": "npm run typecheck && npm test && npm run build && npm run pack"
+    "pack:mac": "electron-builder --mac --config electron-builder.yml",
+    "dist": "npm run typecheck && npm test && npm run build && npm run pack",
+    "dist:mac": "npm run typecheck && npm test && npm run build && npm run pack:mac"
   },
   "dependencies": {
     "axios": "^1.13.6",

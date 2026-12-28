@@ -12,6 +12,37 @@ win:
   target:
     - target: dir
       arch: [x64]
+mac:
+  icon: build/icon.icns
+  category: public.app-category.utilities
+  identity: null
+  target:
+    - target: dmg
+      arch: [arm64]
+    - target: zip
+      arch: [arm64]
+  artifactName: "CSUFT-Safe-Checkin-${version}-mac-${arch}.${ext}"
+  extraResources:
+    - from: dist/preload/
+      to: preload/
+      filter:
+        - '**/*'
+    - from: dist/renderer/
+      to: renderer/
+      filter:
+        - '**/*'
+    - from: resources/
+      to: resources/
+      filter:
+        - '**/*'
+    - from: tools/mitm/
+      to: tools/mitm/
+      filter:
+        - '**/*'
+    - from: tools/mitmproxy/mitmproxy.app
+      to: tools/mitmproxy/mitmproxy.app
+      filter:
+        - '**/*'
 extraResources:
   - from: dist/preload/
     to: preload/
