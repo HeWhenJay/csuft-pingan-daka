@@ -10,7 +10,7 @@
 [![Tests](https://img.shields.io/badge/Tests-22%20passed-147a4a?style=flat-square)](#测试)
 [![License](https://img.shields.io/badge/License-MIT-63717b?style=flat-square)](./LICENSE)
 
-[快速开始](#快速开始) · [获取 OpenID](#获取-openid) · [主要功能](#主要功能) · [隐私与代理说明](#隐私与代理说明) · [常见问题](#常见问题) · [贡献者](#贡献者)
+[实机演示](#实机演示) · [快速开始](#快速开始) · [获取 OpenID](#获取-openid) · [主要功能](#主要功能) · [隐私与代理说明](#隐私与代理说明) · [常见问题](#常见问题) · [贡献者](#贡献者)
 
 </div>
 
@@ -22,19 +22,45 @@
 
 ## 实机演示
 
-![CSUFT 平安打卡控制台 v2.0 实机演示（点击捕获、微信小窗登录与自动获取 OpenID）](./docs/demo-console.gif)
+> **隐私脱敏说明**：以下双端实机演示均使用 4 个真实账号脱敏实录（网页端实况包含已签与请假账号识别及真实 90 天历史热力图），姓名仅保留姓氏（如 `何**`），学号仅保留前四位数字（如 `2024****`），OpenID 全程掩码处理。
 
-- **高清录像**：[docs/demo-console.mp4](./docs/demo-console.mp4)（实录流程：点击「开始本机捕获」→ 桌面微信小程序点击登录 → 捕获 `getOpenidByJsCode` 中的 OpenID → 自动还原系统代理并做只读校验）
+### 网页端控制台（`main` 主线）
+
+![CSUFT 平安打卡网页端控制台实机演示](./docs/demo-console.gif)
+
+- **高清录像**：[docs/demo-console.mp4](./docs/demo-console.mp4)（1360×896，15.9s，719 KB）
+- **实录流程**：
+  1. **4 账号只读探活**：实时显示请求延迟（ms），自动识别已签与请假状态；
+  2. **批量执行与自动跳过**：点击「立即打卡（4 个账号）」，实时流式回显执行日志，自动跳过已签与请假账号；
+  3. **90 天热力图回溯**：查看连续打卡记录，并点击展开最新自动打卡脱敏日志详情；
+  4. **系统托管与捕获中心**：展示原生 `launchd` 系统级定时托管，以及 OpenID 三合一捕获中心（本机零依赖捕获 / iPhone 扫码 / 文本与 HAR 智能提取）。
 - **演示预览模式**：启动后访问 `http://127.0.0.1:3001/?demo=1` 可直接用模拟数据查看界面，不改动本地 `.env` 与日志。
+
+### macOS 桌面端（`desktop-electron` 分支）
+
+<details open>
+<summary>展开/收起 macOS 桌面端实机演示动图（2.08 MB）</summary>
+
+![CSUFT 平安打卡 macOS 桌面端实机演示](./docs/demo-macos.gif)
+
+</details>
+
+- **高清录像**：[docs/demo-macos.mp4](./docs/demo-macos.mp4)（1320×946，20.8s，518 KB）
+- **实录流程**：
+  1. **首页看板与批量选中**：夜景北京时间钟与 4 账号脱敏列表，一键「全选」；
+  2. **防风控执行与状态回显**：点击「立即打卡」触发批量防风控处理，实时展示执行状态与账号进度；
+  3. **多账号抓包入口**：切换「OpenId」页展示多账号有效状态管理与单域名抓包入口；
+  4. **历史与风控配置**：切换「历史」与「设置」页，展示周视图打卡明细、随机请求延迟、GPS 微偏移及托盘常驻配置。
+- **获取桌面端**：前往 [`desktop-electron`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/desktop-electron) 分支查看说明，或在 [GitHub Releases](https://github.com/HeWhenJay/csuft-pingan-daka/releases) 下载对应安装包。
 
 > [!TIP]
 > **录制工具说明 — [Better Quiet Computer Use](https://github.com/HeWhenJay/better-quiet-computer-use)**
 >
-> 上面的实机抓包视频**全程由作者的另一个开源项目 [HeWhenJay/better-quiet-computer-use](https://github.com/HeWhenJay/better-quiet-computer-use) 自动操作并录制**（画面中的蓝色 AI 光标、跨窗轨迹、OCR 识别框与状态胶囊都是该项目实时渲染的，全程不抢焦点也不劫持物理鼠标，`AI Focus Stolen: 0` / `Mouse Hijack: 0 px`）。
+> 上述双端实机视频**全程由作者的另一个开源项目 [HeWhenJay/better-quiet-computer-use](https://github.com/HeWhenJay/better-quiet-computer-use) 自动操作并录制**：基于新版极速语义/无障碍双通道 `batch` 宏操作、离屏虚拟显示器与原生穿透 AI 光标轨迹渲染，全程保持零焦点抢占（`AI Focus Stolen: 0`）与零鼠标劫持（`Mouse Hijack: 0 px`）。
 >
 > **Better Quiet Computer Use** 是一套面向 MCP 客户端（Claude Code、Cursor、Codex、Windsurf、Cline、Antigravity 等）的**跨平台（macOS & Windows 10/11）静默 Computer Use MCP 工具集**：
-> - **不抢焦点、不抢鼠标**：后台原生控件读写与点击、滚轮翻页、拖拽及离线 OCR（macOS Apple Vision / Windows WinRT OCR），执行期间不影响用户正常使用电脑；
-> - **虚拟屏 / 离屏沙盒与画中画**：在独立虚拟显示器（macOS）或屏外沙盒（Windows）里运行有头浏览器和桌面应用，提供多窗口实时画中画和原生 AI 光标；
+> - **不抢焦点、不抢鼠标**：支持双通道后台原生控件读写与批量宏操作、滚轮翻页、拖拽及离线 OCR（macOS Apple Vision / Windows WinRT OCR），执行期间不影响用户正常使用电脑；
+> - **虚拟屏 / 离屏沙盒与画中画**：在独立虚拟显示器（macOS）或屏外沙盒（Windows）里运行有头浏览器和桌面应用，提供多窗口实时画中画和原生穿透 AI 光标；
 > - **常用扩展能力**：支持免插件接管日常浏览器、按需 VM 隔离、跨平台操作 Gemini 网页版，以及统一 CLI 和 Python / TypeScript SDK。
 
 ---
@@ -121,11 +147,12 @@ v2.0.0 不再需要安装 Python 或 `mitmproxy`，内置三种获取方式：
 
 ### 2. 多账号管理与只读校验
 - 支持添加多个账号、自定义备注（如“主号”、“室友号”）和一键复制，OpenID 默认隐藏中间字符，可手动切换明文显示；
-- 内置**只读校验**（`POST /api/accounts/verify`），只检查 OpenID 是否有效及今日是否已签，**不会触发实际打卡**；
+- 内置**只读校验**（`POST /api/accounts/verify`），只检查 OpenID 是否有效、今日是否已签及请假状态，**不会触发实际打卡**；
+- 支持**请假状态自动识别并正常跳过**（批量手动打卡与系统定时打卡均自动跳过已签和请假账号）；
 - `.env` 沿用 `openid=id1,id2` 格式，兼容旧版配置。
 
 ### 3. 90 天历史热力图与日志归档
-- 扫描本地 `总日志/` 生成类似 GitHub Contributions 的 90 天签到热力图（统计成功天数、连续天数和总次数）；
+- 扫描本地 `总日志/` 生成类似 GitHub Contributions 的 90 天签到热力图（**按当日终态精确着色**，统计成功天数、连续天数和总次数）；
 - 点击任意日期格子或下方最近记录可直接展开对应日志；
 - 签到日志按 `总日志/2026年日志/12月日志/第1周日志/年-月-日-时-分-秒+结果.log` 归档。
 
@@ -218,12 +245,12 @@ npm test
 
 为保持 `main` 分支轻量、零 Python 依赖且开箱即用，社区贡献的独立客户端已在对应分支隔离维护：
 
-| 分支 | 客户端形态 | 适用场景与定位 |
-| :--- | :--- | :--- |
-| **`main`**（当前） | **跨平台本地 Web 控制台** | **推荐优先使用**：零 Python 依赖、单域名精准 OpenID 抓包、90 天热力图与 macOS/Windows 系统级定时托管 |
-| [`android`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/android) | **React + Capacitor Android 客户端** | 手机端单账号/批量手动签到与状态检查（不含抓包与后台定时，可配合 `main` 抓包拿到 OpenID 后使用） |
-| [`desktop-electron`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/desktop-electron) | **Windows x64 + macOS Apple Silicon (arm64) 桌面端** | 社区衍生双平台桌面窗口客户端（托盘常驻 + 内置 mitmproxy 抓包） |
-| [`ios`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/ios) | **React + Capacitor 8 iOS 客户端（实验性）** | 实验性未签名 IPA（需 AltStore / SideStore / Sideloadly / TrollStore 或 Xcode 自签侧载，尚未经真机实测） |
+| 分支 | 客户端形态 | 适用场景与定位 | Releases |
+| :--- | :--- | :--- | :--- |
+| **`main`**（当前） | **跨平台本地 Web 控制台** | **推荐优先使用**：零 Python 依赖、单域名精准 OpenID 抓包、90 天热力图与 macOS/Windows 系统级定时托管 | [Latest Release](https://github.com/HeWhenJay/csuft-pingan-daka/releases/latest) |
+| [`android`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/android) | **React + Capacitor Android 客户端** | 手机端单账号/批量手动签到与状态检查（不含抓包与后台定时，可配合 `main` 抓包拿到 OpenID 后使用） | [`android-v*`](https://github.com/HeWhenJay/csuft-pingan-daka/releases) |
+| [`desktop-electron`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/desktop-electron) | **Windows x64 + macOS Apple Silicon (arm64) 桌面端** | 社区衍生双平台桌面窗口客户端（托盘常驻 + 内置 mitmproxy 抓包） | [`desktop-v*`](https://github.com/HeWhenJay/csuft-pingan-daka/releases) |
+| [`ios`](https://github.com/HeWhenJay/csuft-pingan-daka/tree/ios) | **React + Capacitor 8 iOS 客户端（实验性）** | 实验性未签名 IPA（需 AltStore / SideStore / Sideloadly / TrollStore 或 Xcode 自签侧载，尚未经真机实测） | [`ios-v*`](https://github.com/HeWhenJay/csuft-pingan-daka/releases) |
 
 > **Release 与 Tag 规范（CI/CD）**：
 > - `v*`（如 `v2.0.0`）：由 `main` 分支触发 `Main Console CD`，自动发布跨平台预构建压缩包与 `SHA256SUMS.txt` 并更新 **Latest Release**；
